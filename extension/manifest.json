@@ -4,6 +4,7 @@
   "version": "0.1.6",
   "description": "Send a time range from a video page to a Spotykach deck through the local spottytube bridge.",
   "permissions": [
+    "nativeMessaging",
     "storage"
   ],
   "host_permissions": [

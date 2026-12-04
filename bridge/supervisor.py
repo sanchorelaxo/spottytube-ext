@@ -36,6 +36,7 @@ START_LIMIT = 5          # failures within START_WINDOW seconds stop the loop, a
 START_WINDOW = 60.0      # systemd's StartLimitBurst and StartLimitIntervalSec do
 LOG_LIMIT = 1_000_000    # bytes; at the next start a bigger log moves to .log.1
 STOP_EVENT = "Local\\spottytube-bridge-supervisor"
+DEFAULT_PORT = 8765
 
 ERROR_ALREADY_EXISTS = 183
 EVENT_MODIFY_STATE = 0x0002
@@ -47,6 +48,9 @@ WAIT_OBJECT_0 = 0
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 CREATE_NO_WINDOW = 0x08000000
+DETACHED_PROCESS = 0x00000008
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 
 def state_dir(environ=None):
@@ -204,6 +208,42 @@ def stop(name=STOP_EVENT, timeout=10.0):
             return True
         time.sleep(0.1)
     return False
+
+
+def pythonw(python=None):
+    """pythonw.exe next to ``python``, so the supervisor opens no window."""
+    python = Path(python or sys.executable)
+    windowless = python.with_name("pythonw.exe")
+    return windowless if windowless.is_file() else python
+
+
+def supervisor_command(port=DEFAULT_PORT, python=None):
+    """How the autostart entry, the installer and the Start button run this."""
+    command = [str(pythonw(python)), str(HERE / "supervisor.py")]
+    if port != DEFAULT_PORT:
+        command += ["--port", str(port)]
+    return command
+
+
+def start_detached(command):
+    """Start ``command`` so it outlives its caller's console and job.
+
+    The installer's console and the browser that runs the Start button's
+    helper both close long before the bridge should stop. Breaking away from
+    their job fails where the job forbids it; the start then goes ahead
+    inside it.
+    """
+    flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    for extra in (CREATE_BREAKAWAY_FROM_JOB, 0):
+        try:
+            return subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL,
+                                    creationflags=flags | extra, close_fds=True)
+        except OSError:
+            if not extra:
+                raise
+    return None
 
 
 def kill_on_close_job():

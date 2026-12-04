@@ -5,12 +5,17 @@
 // to, so it applies at once on every tab. Stop asks the bridge to exit 0:
 // systemd's Restart=on-failure and the Windows supervisor both leave a clean
 // exit alone, so the bridge stays off until the user next signs in to the
-// computer (not the browser) or starts it again by hand. Restart is the gear
-// panel's restart: exit 70, which systemd and the supervisor do restart. No
-// Start button: an extension can't start a program, which is why the bridge
-// exists at all.
+// computer (not the browser) or presses Start. Restart is the gear panel's
+// restart: exit 70, which systemd and the supervisor do restart.
+//
+// Start can't go through the bridge, which is off. An extension can't start a
+// program either, but the browser runs one the installer registered for it
+// (native messaging): bridge/start_host.py starts the supervisor or the systemd
+// unit. Where that isn't registered (installed before Start existed, or a
+// sandboxed Flatpak or snap browser), the popup says how to start it by hand.
 
 const SHOW_KEY = "spottytubeShow";
+const START_HOST = "com.spottytube.start";   // start_host.HOST_NAME
 const STOP_WAIT_MS = 6000;
 const STOP_POLL_MS = 300;
 const RESTART_WAIT_MS = 15000;
@@ -26,6 +31,7 @@ const el = {
   actions: $(".actions"),
   restart: $(".restart"),
   stop: $(".stop"),
+  launch: $(".launch"),
   note: $(".note"),
   start: $(".start")
 };
@@ -82,16 +88,19 @@ async function showStopped(state) {
   el.dot.className = "dot off";
   el.state.textContent = state;
   setDetail(el.card, "");
-  setDetail(el.note, "");
   el.actions.hidden = true;
-  el.start.innerHTML = await startHelp();
-  el.start.hidden = false;
+  el.launch.hidden = false;
+  el.launch.disabled = false;
+  el.launch.textContent = "Start";
+  setDetail(el.note, `It also starts by itself the next time you ${await signIn()}.`);
+  el.start.hidden = true;
 }
 
 async function showRunning(health) {
   el.dot.className = "dot on";
   el.state.textContent = `Bridge running (${health.version || "unknown version"})`;
   el.start.hidden = true;
+  el.launch.hidden = true;
   el.actions.hidden = false;
   el.restart.disabled = false;
   el.restart.textContent = "Restart";
@@ -159,6 +168,55 @@ async function restartBridge() {
     + (reply.check || "systemctl --user status spottytube-bridge"), true);
 }
 
+// Any lastError means the browser could not reach the helper: not registered
+// for this browser, registered for another extension ID, or sendNativeMessage
+// missing altogether.
+function startHost(message) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendNativeMessage(START_HOST, message, (reply) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, unreachable: true, error: chrome.runtime.lastError.message });
+        } else {
+          resolve(reply || { ok: false, error: "the start helper gave no answer" });
+        }
+      });
+    } catch (error) {
+      resolve({ ok: false, unreachable: true, error: String(error) });
+    }
+  });
+}
+
+async function startBridge() {
+  el.launch.disabled = true;
+  el.launch.textContent = "Starting…";
+  el.start.hidden = true;
+  const reply = await startHost({ action: "start" });
+  if (!reply.ok) {
+    el.launch.disabled = false;
+    el.launch.textContent = "Start";
+    setDetail(el.note, reply.unreachable
+      ? "The Start button isn't set up in this browser yet. Running the installer once more sets it up."
+      : `The bridge did not start: ${reply.error}`, true);
+    el.start.innerHTML = await startHelp();
+    el.start.hidden = false;
+    return;
+  }
+  const end = Date.now() + RESTART_WAIT_MS;
+  while (Date.now() < end) {
+    await sleep(RESTART_POLL_MS);
+    if ((await ask({ type: "health" })).ok) {
+      await refresh();
+      setDetail(el.note, "Started.");
+      return;
+    }
+  }
+  el.launch.disabled = false;
+  el.launch.textContent = "Start";
+  setDetail(el.note, "The bridge did not answer within 15 s. Check: "
+    + (reply.check || "systemctl --user status spottytube-bridge"), true);
+}
+
 async function stopBridge() {
   el.stop.disabled = true;
   el.restart.disabled = true;
@@ -195,5 +253,6 @@ el.show.addEventListener("change", () => {
 });
 el.stop.addEventListener("click", stopBridge);
 el.restart.addEventListener("click", restartBridge);
+el.launch.addEventListener("click", startBridge);
 
 refresh();

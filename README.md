@@ -116,7 +116,8 @@ they are missing, fetches aubio's beat tracker from aubio.org (see below) and
 writes a per-user `HKCU\...\CurrentVersion\Run` entry that
 starts `bridge/supervisor.py` under pythonw.exe, so no window opens. Nothing
 needs administrator rights, and re-running restarts the bridge on the code on
-disk.
+disk. It also registers the popup's Start button helper with Chrome, Brave,
+Chromium and Edge (see below).
 
 The supervisor plays the systemd unit's part: it restarts the bridge after a
 crash or the panel's restart button (exit 70), gives up after 5 failures within
@@ -237,10 +238,19 @@ asking the bridge. Below it the popup says whether the bridge runs and where
 samples go. **Restart** is the gear panel's restart (exit 70, back within a
 few seconds on the code on disk). **Stop** stops it until the next sign-in to
 the computer (not the browser): it exits 0, which neither systemd's
-`Restart=on-failure` nor the Windows supervisor restarts. Once stopped, the
-popup says how to start it again (`install-windows.cmd`, or
-`./install-linux.sh` / `systemctl --user start spottytube-bridge`). There is
-no Start button: an extension can't start a program.
+`Restart=on-failure` nor the Windows supervisor restarts. **Start** starts
+it again.
+
+An extension can't start a program, so Start goes through a helper the
+installer registers with the browser for this extension only (native
+messaging): `bridge/start_host.py` starts the Windows supervisor or
+`systemctl --user start spottytube-bridge`, and the popup waits for it to
+answer. The registration names the extension's ID, which Chrome derives from
+the folder it was loaded from, so load `extension/` from this checkout.
+After an install from before Start existed, run the installer once more.
+Where the helper can't be reached (not registered yet, or a Flatpak or snap
+browser, whose sandbox doesn't run it), the popup says how to start the
+bridge by hand.
 
 Times are whole seconds; `sample_tool` parses `SS`, `MM:SS` or `HH:MM:SS`.
 The 42 s ceiling applies to what gets STORED, not to the range you pick:
@@ -585,10 +595,10 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 450 python tests
+    python3 -m unittest discover -s tests -t . -v       # 470 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
-                tests/test_widget_wiring.mjs            # 95 widget tests
+                tests/test_widget_wiring.mjs            # 98 widget tests
 
 `-t .` matters: without it the modules import top-level and `tests/__init__.py`
 never runs, so the suite reads your real settings file instead of the pinned
@@ -708,6 +718,15 @@ both suites on Ubuntu and on Windows for every push and pull request.
   The aubio download unpacks a zip built in the test: a wrong checksum or a
   zip without `aubiotrack.exe` writes nothing, only `bin/`'s programs land,
   and a failed download warns and lets the install carry on.
+- `tests/test_start_host.py` — 20 tests: the popup's Start button helper.
+  Messages are framed and unframed, only `start` starts anything, the start
+  runs against fakes (the Windows supervisor detached, the systemd user
+  service, a failing unit's reason passed on), and the real script answers a
+  refused request over stdin and stdout. The extension ID is pinned and, on a
+  Windows machine whose Chrome or Brave loaded this checkout, compared with
+  the browser's own. Registration writes to temporary folders (Linux: only
+  where a browser's settings folder exists) and under the throwaway
+  `HKCU\Software\SpottyTubeTest` key.
 - `tests/test_wav_builder.py` — 6 tests: the vendored module still has the API
   this project calls, its tape set and sample format agree with the rest of the
   pipeline, exactly one copy exists in the repo, and a real ffmpeg cut converts
@@ -727,7 +746,8 @@ both suites on Ubuntu and on Windows for every push and pull request.
   left out), the restart flow (worker posts `/restart`, waits for health,
   re-syncs), the card list (the shipped `renderCards` offers Use or Set up
   per row) and the toolbar popup (one storage key for the show switch,
-  `/stop`, how to start again, no bridge text through `innerHTML`).
+  `/stop`, Start through the registered helper or the steps by hand when it
+  is missing, no bridge text through `innerHTML`).
 
 Nothing touches the network. The ffmpeg conversion tests skip themselves only
 when ffmpeg is not on the machine; the rest always runs.
@@ -766,11 +786,13 @@ if the source is audible there, the fault is the cut filters. This is how the
 
     bridge/spottytube_bridge.py    HTTP bridge, stdlib only
     bridge/supervisor.py           Windows: restarts the bridge, as the systemd unit does
+    bridge/start_host.py           the popup's Start button: the browser runs it, it starts the bridge
     install-linux.sh               Linux installer: deps, link, service, browser setup
     installers/install-chrome.sh   Chrome entry point (install-linux.sh --browser chrome)
     installers/browsers.sh         native/snap/Flatpak detection, sourced by install-linux.sh
     install-windows.cmd            Windows installer: finds or installs Python, then:
     installers/windows.py          programs, autostart entry, start, browser steps
+    installers/native_host.py      registers start_host.py with the browsers (both systems)
     uninstall-windows.cmd          Windows: stop the bridge, remove the autostart entry
     installers/find_python.cmd     finds Python 3.9+ for both Windows scripts
     INSTALL                        step by step guide for a first install
@@ -786,7 +808,7 @@ if the source is audible there, the fault is the cut filters. This is how the
     extension/manifest.json        MV3 content script
     extension/background.js        all fetches to the bridge happen here
     extension/content.js           the widget (shadow DOM, no page CSS leaks)
-    extension/popup.html, popup.js toolbar popup: show switch, bridge status, Stop
+    extension/popup.html, popup.js toolbar popup: show switch, bridge status, Start, Restart, Stop
     extension/selection.js         start/end state machine + countdown (tested in node)
     extension/speed.js             playback-rate model (tested in node)
     tests/                         bridge, tool, settings and widget tests

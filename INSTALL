@@ -107,8 +107,9 @@ page loads, so it is not there on pages that were already open.
 
 The SpottyTube button in the browser toolbar opens a small window with a
 switch to hide the panel, and buttons to restart the bridge or stop it until
-you next log in to your computer. If you don't see the button, click the
-puzzle piece in the toolbar and pin SpottyTube.
+you next log in to your computer. Once it is stopped, Start starts it again.
+If you don't see the button, click the puzzle piece in the toolbar and pin
+SpottyTube.
 
 If you are updating an extension you already loaded: open the extensions page
 (chrome://extensions or brave://extensions), find SpottyTube and press the
@@ -262,10 +263,11 @@ in a card reader.
    mean. It remembers your choice.
 
 To stop the bridge without uninstalling, click the SpottyTube button in the
-browser toolbar and choose Stop. It stays off until you next sign in to
-Windows (signing in to Chrome doesn't start it), or until you double-click
-install-windows.cmd. Restart in the same window stops it and starts it again
-at once. The window also has a switch to hide the panel on video pages. If you
+browser toolbar and choose Stop. It stays off until you choose Start in the
+same window, or until you next sign in to Windows (signing in to Chrome
+doesn't start it). Restart stops it and starts it again at once. If you
+installed SpottyTube before the Start button existed, double-click
+install-windows.cmd once more to set it up. The window also has a switch to hide the panel on video pages. If you
 don't see the button, click the puzzle piece in the toolbar and pin
 SpottyTube.
 

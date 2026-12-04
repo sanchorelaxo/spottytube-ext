@@ -53,6 +53,7 @@ if [ "$DO_UNINSTALL" = 1 ]; then
     systemctl --user disable --now spottytube-bridge.service 2>/dev/null || true
     rm -f "$UNIT" "$LINK"
     systemctl --user daemon-reload 2>/dev/null || true
+    python3 "$ROOT/installers/native_host.py" remove 2>/dev/null || true
     echo "removed: $UNIT, $LINK"
     echo "the extension itself is still loaded in the browser — remove it at:"
     if [ -n "$SELECTED" ]; then
@@ -154,6 +155,9 @@ UNIT_EOF
     systemctl --user enable spottytube-bridge.service >/dev/null
     systemctl --user restart spottytube-bridge.service
     echo "started spottytube-bridge on port $PORT"
+    # The popup's Start button runs bridge/start_host.py, which starts this unit.
+    python3 "$ROOT/installers/native_host.py" install || \
+        echo "warning: the popup's Start button could not be set up" >&2
 
     HEALTHY=0
     for _ in $(seq 1 40); do

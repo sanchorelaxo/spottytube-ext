@@ -10,6 +10,8 @@ install-windows.cmd runs this once Python works. It does what install-linux.sh d
     remove only those
   - adds a per-user autostart entry (HKCU ...\\CurrentVersion\\Run) that starts
     bridge\\supervisor.py under pythonw.exe at logon, without a window
+  - registers the popup's Start button helper with the browsers
+    (installers/native_host.py)
   - stops a running supervisor, starts the new one and waits for /health
   - prints the browser steps
 
@@ -33,16 +35,18 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "bridge")]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "bridge"), str(ROOT / "installers")]
 
 import beat_slice    # noqa: E402
 import sample_tool   # noqa: E402
 import settings      # noqa: E402
 import supervisor    # noqa: E402
+import native_host   # noqa: E402
+from supervisor import (DEFAULT_PORT, pythonw,  # noqa: E402,F401
+                        start_detached, supervisor_command)
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "SpottyTube bridge"
-DEFAULT_PORT = 8765
 PROGRAMS = (              # (command, winget package id, download size in MB)
     ("ffmpeg", "Gyan.FFmpeg", 250),
     ("yt-dlp", "yt-dlp.yt-dlp", 25),
@@ -52,9 +56,6 @@ PYTHON_PACKAGE = "Python.Python.3.13"   # install-windows.cmd installs it
 # is the one aubio.org publishes next to the zip.
 AUBIO_URL = "https://aubio.org/bin/0.4.6/aubio-0.4.6-win64.zip"
 AUBIO_SHA256 = "97d4fe0e49d66db12881b94c2d2dc1e5f7126ce8bbeac30b8664e9c641360106"
-DETACHED_PROCESS = 0x00000008
-CREATE_NEW_PROCESS_GROUP = 0x00000200
-CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 
 def say(label, text):
@@ -213,20 +214,6 @@ def report_aubio():
         say("", "install-windows.cmd without --skip-programs to add it.")
 
 
-def pythonw(python=None):
-    """pythonw.exe next to ``python``, so the autostart opens no window."""
-    python = Path(python or sys.executable)
-    windowless = python.with_name("pythonw.exe")
-    return windowless if windowless.is_file() else python
-
-
-def supervisor_command(port=DEFAULT_PORT, python=None):
-    command = [str(pythonw(python)), str(ROOT / "bridge" / "supervisor.py")]
-    if port != DEFAULT_PORT:
-        command += ["--port", str(port)]
-    return command
-
-
 def set_autostart(command, key=RUN_KEY, value=RUN_VALUE):
     import winreg
 
@@ -265,21 +252,6 @@ def health(port, timeout=1.0):
             return json.loads(reply.read())
     except (OSError, ValueError):
         return None
-
-
-def start_detached(command):
-    """Start ``command`` so it outlives this terminal and its job."""
-    flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    for extra in (CREATE_BREAKAWAY_FROM_JOB, 0):
-        try:
-            return subprocess.Popen(command, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL,
-                                    creationflags=flags | extra, close_fds=True)
-        except OSError:
-            if not extra:
-                raise
-    return None
 
 
 def wait_for_bridge(port, timeout=20.0):
@@ -384,6 +356,8 @@ def uninstall(ask=input):
                        "run uninstall-windows.cmd again")
         code = 1
     say("removed" if remove_autostart() else "absent", "autostart entry")
+    say("removed" if native_host.remove_windows() else "absent",
+        "the popup's Start button helper")
     for folder in folders:
         remove_folder(folder)
     remove_empty_parents(Path(sample_tool.DEFAULT_CACHE), Path.home())
@@ -426,6 +400,8 @@ def install(port, autostart=True, programs=True, installed_python=False):
     if autostart:
         set_autostart(command)
         say("wrote", rf"autostart entry HKCU\{RUN_KEY}\{RUN_VALUE}")
+    native_host.install_windows(port)
+    say("wrote", "the popup's Start button helper (Chrome, Brave, Chromium, Edge)")
     start_detached(command)
     reply = wait_for_bridge(port)
     if reply is None:

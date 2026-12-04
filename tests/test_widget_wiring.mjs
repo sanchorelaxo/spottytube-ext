@@ -701,6 +701,68 @@ test("the popup restarts the bridge and waits for it to answer again", () => {
   assert.match(popup, /el\.restart\.addEventListener\("click", restartBridge\)/);
 });
 
+// Start runs the shipped startHost and startBridge against a fake browser: the
+// helper the installer registered, or no helper at all.
+function loadStart(native, healthy) {
+  const notes = [];
+  const sent = [];
+  let refreshed = 0;
+  const node = () => ({ hidden: true, disabled: false, textContent: "", innerHTML: "" });
+  const el = { launch: node(), start: node(), note: node() };
+  const chrome = {
+    runtime: {
+      lastError: undefined,
+      sendNativeMessage(host, message, done) {
+        sent.push([host, message]);
+        if (native.error) chrome.runtime.lastError = { message: native.error };
+        done(native.reply);
+        chrome.runtime.lastError = undefined;
+      }
+    }
+  };
+  const src = popup.slice(popup.indexOf("function startHost"),
+                          popup.indexOf("async function stopBridge"));
+  const startBridge = new Function(
+    "chrome", "el", "setDetail", "startHelp", "ask", "sleep", "refresh",
+    "START_HOST", "RESTART_WAIT_MS", "RESTART_POLL_MS",
+    src + "\nreturn startBridge;"
+  )(chrome, el, (n, text, error) => notes.push({ text, error: Boolean(error) }),
+    async () => "To start it now, double-click <code>install-windows.cmd</code>",
+    async () => ({ ok: healthy }), async () => {}, async () => { refreshed += 1; },
+    "com.spottytube.start", 50, 0);
+  return { startBridge, el, notes, sent, refreshed: () => refreshed };
+}
+
+test("Start asks the registered helper, then waits for the bridge", async () => {
+  assert.match(popupHtml, /class="launch"/);
+  assert.match(popup, /el\.launch\.addEventListener\("click", startBridge\)/);
+  assert.ok(manifest.permissions.includes("nativeMessaging"));
+  const run = loadStart({ reply: { ok: true, check: "the log" } }, true);
+  await run.startBridge();
+  assert.deepEqual(run.sent, [["com.spottytube.start", { action: "start" }]]);
+  assert.equal(run.refreshed(), 1);
+  assert.equal(run.notes.at(-1).text, "Started.");
+});
+
+test("Start without the helper says how to set it up and start by hand", async () => {
+  const run = loadStart({ error: "Specified native messaging host not found." }, false);
+  await run.startBridge();
+  assert.match(run.notes.at(-1).text, /isn't set up in this browser yet/);
+  assert.equal(run.notes.at(-1).error, true);
+  assert.equal(run.el.start.hidden, false);
+  assert.match(run.el.start.innerHTML, /install-windows\.cmd/);
+  assert.equal(run.el.launch.disabled, false, "Start can be tried again");
+});
+
+test("a helper that could not start the bridge passes its reason on", async () => {
+  const run = loadStart({ reply: { ok: false, error: "Unit not found." } }, false);
+  await run.startBridge();
+  assert.equal(run.notes.at(-1).text, "The bridge did not start: Unit not found.");
+  const slow = loadStart({ reply: { ok: true, check: "the log in C:\\x" } }, false);
+  await slow.startBridge();
+  assert.match(slow.notes.at(-1).text, /did not answer within 15 s\. Check: the log in C:\\x/);
+});
+
 test("the popup puts only its own fixed text through innerHTML", () => {
   const sets = popup.match(/\.innerHTML = [^;]+;/g) || [];
   assert.deepEqual(sets, [".innerHTML = await startHelp();"]);
