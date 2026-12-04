@@ -176,6 +176,9 @@ class SampleResult:
     speed: float = 1.0
     mode: str = "append"
     warning: str | None = None
+    # Length of the WAV that ships, after the speed and any beat cut: the
+    # picked range (end - start) is only where it came from.
+    seconds: float | None = None
 
     def as_dict(self):
         return {
@@ -194,6 +197,7 @@ class SampleResult:
             "speed": self.speed,
             "mode": self.mode,
             "warning": self.warning,
+            "seconds": self.seconds,
         }
 
 
@@ -1362,7 +1366,7 @@ def build_sample(url, start, end, card=None, cache_dir=None,
         source=str(url), source_id=sid, start=start_s, end=end_s,
         tape=target_tape, slot=1,
         segment_path=segment, installed=False, speed=speed, mode=mode,
-        warning=warning,
+        warning=warning, seconds=round(wav_seconds(segment), 2),
     )
     if not install:
         return result
@@ -1387,6 +1391,18 @@ def build_sample(url, start, end, card=None, cache_dir=None,
 
 
 # --- CLI -----------------------------------------------------------------
+
+def length_note(result):
+    """``11.5s, from 19s at 1.65x``: the shipped length, then the picked range
+    when the speed or a beat cut made them differ."""
+    picked = result.end - result.start
+    at = "" if abs(result.speed - 1) < 1e-9 else f" at {result.speed:g}x"
+    if result.seconds is None:
+        return f"{picked:g}s{at}"
+    if not at and abs(result.seconds - picked) < 0.05:
+        return f"{result.seconds:.1f}s"
+    return f"{result.seconds:.1f}s, from {picked:g}s{at}"
+
 
 def format_card_status(status):
     """Human-readable card readiness block."""
@@ -1538,8 +1554,7 @@ def main(argv=None):
               f" via {result.transport}")
         if result.card_path:
             print(f"on card: {result.card_path}")
-        print(f"segment: {result.segment_path} ({result.end - result.start:g}s"
-              f"{'' if abs(result.speed - 1) < 1e-9 else f' at {result.speed:g}x'})")
+        print(f"segment: {result.segment_path} ({length_note(result)})")
         print(f"installed: yes, verified"
               f"{' (bumped ' + str(result.shifted) + ' slots)' if result.shifted else ''}")
         if result.archived:

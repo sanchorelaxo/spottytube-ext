@@ -745,6 +745,19 @@ class TestSpeedCut(CardFixture):
         result = self.build(4, "0:00", "0:02", speed=1.5)
         self.assertEqual(result.as_dict()["speed"], 1.5)
 
+    def test_the_result_carries_the_shipped_length_not_the_range(self):
+        # 3 s heard at 1.5x is a 2 s sample: the panel's "saved" line says 2s.
+        result = self.build(4, "0:00", "0:03", speed=1.5)
+        self.assertAlmostEqual(result.as_dict()["seconds"], 2.0, delta=0.06)
+        self.assertEqual(result.as_dict()["seconds"],
+                         round(wav_seconds(result.segment_path), 2))
+        self.assertEqual(sample_tool.length_note(result),
+                         f"{result.seconds:.1f}s, from 3s at 1.5x")
+
+    def test_at_one_x_the_note_is_just_the_length(self):
+        result = self.build(4, "0:00", "0:02", speed=1.0)
+        self.assertEqual(sample_tool.length_note(result), "2.0s")
+
     def test_cli_refuses_a_speed_past_two(self):
         import contextlib
         import io
@@ -2034,6 +2047,8 @@ class TestBeatSliceOrchestration(CardFixture):
         self.assertAlmostEqual(sample_tool.wav_seconds(result.segment_path), 0.75,
                                delta=0.02,
                                msg="hard cut must run first beat to last beat")
+        self.assertAlmostEqual(result.seconds, 0.75, delta=0.02,
+                               msg="the result must report the cut length")
 
 
 class TestNoiseReductionReal(unittest.TestCase):

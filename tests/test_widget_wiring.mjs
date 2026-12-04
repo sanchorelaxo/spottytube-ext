@@ -610,6 +610,37 @@ test("a done job with no warning walks the unchanged success path", async () => 
   assert.equal(last.kind, "ok");
 });
 
+// The saved line leads with the length of the WAV on the deck. 19 s heard at
+// 1.65x ships 11.5 s: the line must say 11.5s, with the picked range after.
+test("the saved line shows the shipped length, then the picked range", async () => {
+  const { calls } = await runPollJob({
+    tape: "G", slot: 1, start: 28, end: 47, speed: 1.65, mode: "append",
+    transport: "usb", seconds: 11.52
+  });
+  const last = calls[calls.length - 1];
+  assert.match(last.text, /saved → G\/1\.WAV · 11\.5s \(from 19s @ 1\.65x\)/);
+});
+
+test("at 1x with nothing cut the saved line is just the length", async () => {
+  const sameLength = await runPollJob({
+    tape: "B", slot: 2, start: 0, end: 8, speed: 1, mode: "append",
+    transport: "card", seconds: 8.0
+  });
+  assert.match(sameLength.calls.at(-1).text, /B\/2\.WAV · 8s\n/);
+  // A beat cut at 1x shortens it, so the range comes back.
+  const cut = await runPollJob({
+    tape: "B", slot: 2, start: 0, end: 8, speed: 1, mode: "append",
+    transport: "card", seconds: 6.04
+  });
+  assert.match(cut.calls.at(-1).text, /B\/2\.WAV · 6s \(from 8s\)\n/);
+  // An older tool sends no seconds: the range alone, as before.
+  const old = await runPollJob({
+    tape: "B", slot: 2, start: 0, end: 8, speed: 1.5, mode: "append",
+    transport: "card"
+  });
+  assert.match(old.calls.at(-1).text, /B\/2\.WAV · 8s @ 1\.50x\n/);
+});
+
 // --- toolbar popup: show switch, bridge status, stop ------------------------
 
 const popupHtml = readFileSync(join(ext, "popup.html"), "utf8");

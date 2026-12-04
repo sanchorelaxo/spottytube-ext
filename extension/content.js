@@ -1123,8 +1123,15 @@
         const warn = r.warning ? `\n${r.warning}` : "";
         // Show where the sample lives ON THE UNIT — its tape directory and
         // slot — not the generated segment file on this machine.
-        setStatus(`saved \u2192 ${r.tape}/${r.slot}.WAV \u00b7 ` +
-                  `${Math.round(r.end - r.start)}s${at}\n` +
+        // Lead with the length of the WAV on the deck (after the speed and any
+        // beat cut); the picked range follows when the two differ. An older
+        // tool sends no seconds, so fall back to the range.
+        const picked = `${Math.round(r.end - r.start)}s${at}`;
+        const shipped = typeof r.seconds === "number" ? `${Math.round(r.seconds * 10) / 10}s` : null;
+        const length = shipped === null ? picked
+          : (!at && Math.abs(r.seconds - (r.end - r.start)) < 0.05) ? shipped
+          : `${shipped} (from ${picked})`;
+        setStatus(`saved \u2192 ${r.tape}/${r.slot}.WAV \u00b7 ${length}\n` +
                   `${r.mode === "append" ? "appended to the first free slot" : "bumped into slot 1"}` +
                   ` \u00b7 via ${r.transport}` + warn, "ok");
         return true;
