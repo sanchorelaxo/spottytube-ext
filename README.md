@@ -208,18 +208,26 @@ pipeline needs no change).
   is actually running at (`playbackRate`, read every 0.5 s, no site API). Turn
   it off and the slider stays where the player left it. The button is
   `aria-pressed`; the readout shows the current rate.
-- **Send to deck** posts the range; the status line reports where the sample
+- **Send to deck** posts the range. The button names where the sample goes:
+  **Send to deck** over USB, **Save to card** or **Save to folder**, with the
+  path on hover; the status line reports where the sample
   landed on the unit — its tape directory and slot, like `G/2.WAV` — not the
   generated segment file on this machine.
 - Green dot: the bridge is up and something can take a sample. Red dot: the
   bridge is down, or neither USB nor a card is available (the Send button is
-  disabled). It re-checks every 20 s.
+  disabled). It re-checks every 5 s while red, every 20 s while green, and
+  at once when you come back to the tab, so a cable plugged in or a card
+  inserted shows up without reloading the page.
 - **Card list**, under the status line when the card needs you: the FAT
   drives the bridge can see, with size and state. A drive without an `SK`
   folder gets **Set up as Spotykach card**, which creates the empty folder and
   sends samples there. With two set-up cards in readers, nothing is written
   until you press **Use this card** on one; the choice is remembered
-  (`card_root`). Hidden while USB carries the samples.
+  (`card_root`). With no Spotykach on USB and no set-up card in a reader,
+  **Choose a folder…** opens the system's folder dialog; the folder you pick
+  gets an `SK` folder and stands in for the card (`card_folder`) until a
+  set-up card is back in a reader or you press **Forget this folder**.
+  Hidden while USB carries the samples.
 - **Gear button** opens the settings panel: every setting from
   `tools/settings.py` rendered from the schema the bridge serves (labels,
   controls, ranges, hover help). Save validates, stores, applies without a
@@ -384,6 +392,12 @@ means "use the built-in default".
   `SK` folder is in a reader. Not in the gear panel: it is set by choosing a
   card in the panel's card list. Empty, or naming a card that is not in, uses
   the only card with an `SK` folder.
+- `card_folder` (`""`) — a folder that stands in for the SD card when no
+  Spotykach is on USB and no card with an `SK` folder is in a reader: samples
+  go to `SK/<tape>/<slot>.WAV` inside it, with the same slot chain. Not in the
+  gear panel: it is set with **Choose a folder** in the panel, through the
+  system's folder dialog. Suggested: a card reader Windows doesn't list as
+  removable, or a copy of the card on disk to copy over later.
 
 ### Advanced
 
@@ -560,9 +574,16 @@ silence.
     GET  /status        {"ok":true,"ready":true,"transport":"usb","usb":{...},"card":{...}}
     GET  /card          runs `sample_tool.py --check-card`
     GET  /cards         {"ok":true,"cards":[{"root","label","size_bytes","free_bytes",
-                        "sk","writable","in_use"}],"using":"E:\\","chosen":null}
+                        "sk","writable","in_use"}],"using":"E:\\","chosen":null,
+                        "folder":{"root","found","in_use"}|null,
+                        "browsing":false,"browse_error":null}
     POST /cards/use     {"root"} -> remembers that card (must be listed, with SK/)
     POST /cards/setup   {"root"} -> creates SK/ on a listed, writable card and uses it
+    POST /cards/browse  opens the system's folder dialog and answers at once; the
+                        folder picked gets SK/ and stands in for the card. Poll
+                        /cards until "browsing" is false. A request can't name
+                        the folder: only the dialog can
+    POST /cards/forget  stops using that folder (nothing is deleted)
     GET  /settings      {"ok":true,"settings":{...},"schema":[...],"sections":[...]}
     POST /settings      partial or full values -> validated, stored, hot-applied
                         {"ok":true,"settings":{...},"card_config":...,"restart_needed":false}
@@ -595,10 +616,10 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 470 python tests
+    python3 -m unittest discover -s tests -t . -v       # 505 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
-                tests/test_widget_wiring.mjs            # 98 widget tests
+                tests/test_widget_wiring.mjs            # 106 widget tests
 
 `-t .` matters: without it the modules import top-level and `tests/__init__.py`
 never runs, so the suite reads your real settings file instead of the pinned
@@ -645,15 +666,24 @@ both suites on Ubuntu and on Windows for every push and pull request.
   file under `tools/rnnoise_models/`, the picker offers the empty default
   first and every voice after it, a blank value stays blank, and a value that
   is not a bundled name is passed through untouched rather than rewritten.
-- `tests/test_bridge.py` — 58 tests, real HTTP against `tests/stub_tool.py`, so
+- `tests/test_bridge.py` — 69 tests, real HTTP against `tests/stub_tool.py`, so
   nothing downloads or touches a card. The card endpoints run against
   folders standing in for drives: setup creates `SK` only on a listed,
   writable card, and `/stop` exits 0 but not while a sample is being made.
-- `tests/test_cards.py` — 16 tests: which card a sample goes to
+  `/cards/browse` runs against a fake dialog: its pick stands in for the
+  card, a folder named in the request is ignored, a page's origin is refused,
+  and a system with no dialog says so.
+- `tests/test_cards.py` — 25 tests: which card a sample goes to
   (`tools/cards.py`). The only set-up card is used; with two and no choice
   none is, so nothing lands on the wrong card; a chosen card that is out
   falls back to the only one; and the panel's list leaves out a system FAT
-  mount with nothing to offer.
+  mount with nothing to offer. A chosen folder is used only while no set-up
+  card is in and its drive is there, picking its `SK` folder means the
+  folder around it, and forgetting it deletes nothing.
+- `tests/test_folder_dialog.py` — 10 tests: the dialog behind **Choose a
+  folder** (`tools/folder_dialog.py`) with fake programs: tkinter on Windows,
+  zenity then kdialog then tkinter on Linux, a cancel printing nothing, and
+  exit 2 with the reason when there is no dialog to show.
 - `tests/test_settings.py` — 48 tests: every schema field carries hover help
   and its constraints, a missing/corrupt/partial file degrades to defaults per
   key, validation enforces select choices, number ranges and cross-field rules
@@ -668,7 +698,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   scan that walked nothing fails instead of passing forever, plus a tree
   walk that fails on `package.json`, `node_modules/` or a `jsdom` reference
   so the node harness stays plain `node --test`.
-- `tests/test_sample_tool.py` — 140 tests: time parsing, generic source ids,
+- `tests/test_sample_tool.py` — 145 tests: time parsing, generic source ids,
   transport choice, and placement on the tape chain against a real directory
   tree (bump cascades across tapes, append finds the first free slot, only a
   full Y/6 archives to the card root, read-back check, partial tapes), plus
@@ -745,7 +775,8 @@ both suites on Ubuntu and on Windows for every push and pull request.
   with the scrollbar hidden, pinned footer, viewport clamp, hidden fields
   left out), the restart flow (worker posts `/restart`, waits for health,
   re-syncs), the card list (the shipped `renderCards` offers Use or Set up
-  per row) and the toolbar popup (one storage key for the show switch,
+  per row, and `syncCards` offers a folder only when nothing else can take a
+  sample) and the toolbar popup (one storage key for the show switch,
   `/stop`, Start through the registered helper or the steps by hand when it
   is missing, no bridge text through `innerHTML`).
 
@@ -759,7 +790,7 @@ Bridge down: `systemctl --user status spottytube-bridge` and
 
 Red dot while the bridge answers: `GET /status` names what is missing. No USB
 and no card means the sample has nowhere to go; plug the unit in (the widget
-picks it up within 20 s) or mount the card.
+picks it up within 5 s) or mount the card.
 
 "No provided transport is usable": `sample_tool --status` prints the USB probe
 result and every card candidate it looked at. `--transport card` forces the
@@ -804,6 +835,7 @@ if the source is audible there, the fault is the cut filters. This is how the
     tools/sk_install.py            transport contract + tape-chain placement
     tools/volumes.py               FAT volume scan + free space (/proc/mounts, Windows drive letters)
     tools/cards.py                 which card a sample goes to; the panel's card list
+    tools/folder_dialog.py         the system's folder dialog, run by the bridge for "Choose a folder"
     tools/wav_builder.py           vendored float32 writer (Spotykach skill repo)
     extension/manifest.json        MV3 content script
     extension/background.js        all fetches to the bridge happen here

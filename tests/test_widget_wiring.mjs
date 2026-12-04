@@ -790,9 +790,10 @@ test("each card row offers the action that fits it", () => {
   const el = { cards: node() };
   const chosen = [];
   const render = new Function(
-    "el", "document", "cardInfo", "chooseCard",
-    extract("renderCards") + "\nreturn renderCards;"
-  )(el, { createElement: node }, () => "", (...args) => chosen.push(args));
+    "el", "document", "cardInfo", "chooseCard", "forgetFolder", "browseFolder",
+    extract("cardButton") + "\n" + extract("renderCards") + "\nreturn renderCards;"
+  )(el, { createElement: node }, () => "", (...args) => chosen.push(args),
+    () => {}, () => {});
   render([
     { root: "E:\\", label: "SPOTY", sk: true, writable: true, in_use: true },
     { root: "F:\\", label: "", sk: true, writable: true, in_use: false },
@@ -811,6 +812,122 @@ test("each card row offers the action that fits it", () => {
   assert.equal(el.cards.hidden, false);
   render(null);
   assert.equal(el.cards.hidden, true);
+});
+
+// A folder stands in for the card when nothing else can take a sample. Runs
+// the shipped syncCards and renderCards against a stub DOM and a stub bridge.
+function loadFolderList(cardsReply) {
+  const node = () => ({
+    children: [], className: "", textContent: "", title: "", listeners: {},
+    append(...kids) { this.children.push(...kids); },
+    addEventListener(type, fn) { this.listeners[type] = fn; }
+  });
+  const el = { cards: node() };
+  const clicks = [];
+  const sync = new Function(
+    "el", "document", "cardInfo", "chooseCard", "forgetFolder", "browseFolder", "ask",
+    extract("cardButton") + "\n" + extract("renderCards") + "\n"
+      + "async " + extract("syncCards") + "\nreturn syncCards;"
+  )(el, { createElement: node }, () => "", () => {},
+    () => clicks.push("forget"), () => clicks.push("browse"),
+    async () => cardsReply);
+  const buttons = () => el.cards.children.flatMap((kid) =>
+    kid.className === "cuse" ? [kid] : kid.children.filter((c) => c.className === "cuse"));
+  return { sync, el, clicks, buttons };
+}
+
+test("with nothing to take a sample the list offers a folder", async () => {
+  const run = loadFolderList({ ok: true, cards: [], folder: null });
+  await run.sync({ ok: true, ready: false, transport: null });
+  assert.equal(run.el.cards.hidden, false);
+  const [button] = run.buttons();
+  assert.equal(button.textContent, "Choose a folder\u2026");
+  button.listeners.click();
+  assert.deepEqual(run.clicks, ["browse"]);
+});
+
+test("a folder in use shows its row with Forget, and USB hides it all", async () => {
+  const folder = { root: "D:\\SK copy", found: true, in_use: true };
+  const run = loadFolderList({ ok: true, cards: [], folder });
+  await run.sync({ ok: true, ready: true, transport: "card", card: { folder: true } });
+  const row = run.el.cards.children[0];
+  assert.equal(row.children[0].textContent, "D:\\SK copy");
+  assert.equal(row.children[1].textContent, "folder \u00b7 in use");
+  assert.deepEqual(run.buttons().map((b) => b.textContent),
+                   ["Forget this folder", "Choose another folder\u2026"]);
+  run.buttons()[0].listeners.click();
+  assert.deepEqual(run.clicks, ["forget"]);
+  await run.sync({ ok: true, ready: true, transport: "usb" });
+  assert.equal(run.el.cards.hidden, true);
+});
+
+test("a set-up card in a reader wins: no folder is offered", async () => {
+  const card = { root: "E:\\", label: "", sk: true, writable: true, in_use: true };
+  const folder = { root: "D:\\SK copy", found: true, in_use: false };
+  const run = loadFolderList({ ok: true, cards: [card], folder });
+  await run.sync({ ok: true, ready: true, transport: "card", card: {} });
+  assert.equal(run.el.cards.hidden, true);
+});
+
+// The send button names where the sample goes, so a card taking over from the
+// folder (or USB from both) shows on the button itself.
+test("the send button names the deck, the card or the folder", () => {
+  const label = new Function("ui",
+    extract("destination") + "\n" + extract("sendLabel") + "\n" + extract("sendTitle")
+      + "\nreturn () => [sendLabel(), sendTitle()];");
+  const at = (ui) => label(ui)();
+  assert.deepEqual(at({ ready: true, transport: "usb", card: null }),
+                   ["Send to deck", "sends to the Spotykach over USB"]);
+  assert.deepEqual(at({ ready: true, transport: "card", card: { root: "E:\\" } }),
+                   ["Save to card", "saves to the card in E:\\"]);
+  assert.deepEqual(at({ ready: true, transport: "card", card: { root: "D:\\copy", folder: true } }),
+                   ["Save to folder", "saves to the folder D:\\copy"]);
+  assert.deepEqual(at({ ready: false, transport: null, card: null }), ["Send to deck", ""]);
+  assert.match(extract("render"), /el\.send\.textContent = ui\.busy \? "Working\\u2026" : sendLabel\(\)/);
+  assert.match(content, /showOnline\(status\.transport, status\.card \|\| null\)/);
+});
+
+test("a sample saved to the folder says so on the saved line", async () => {
+  const { calls } = await runPollJob({
+    tape: "G", slot: 4, start: 0, end: 8, speed: 1, mode: "append",
+    transport: "card", folder: true, seconds: 8
+  });
+  assert.match(calls.at(-1).text, /appended to the first free slot \u00b7 via folder/);
+});
+
+// A cable plugged in or a card inserted must turn the dot green without a page
+// reload: a red panel asks often, and coming back to the tab asks at once.
+test("a red panel re-checks often and on return to the tab", () => {
+  assert.match(content, /const STATUS_WAIT_MS = 5000;/);
+  assert.match(content, /const STATUS_READY_MS = 20000;/);
+  assert.match(content, /ui\.ready \? STATUS_READY_MS : STATUS_WAIT_MS/);
+  assert.match(extract("refreshStatus"), /lastCheck = Date\.now\(\)/);
+  assert.match(content, /document\.addEventListener\("visibilitychange", onVisible\)/);
+  assert.match(extract("teardown"), /removeEventListener\("visibilitychange", onVisible\)/);
+  assert.match(extract("onVisible"), /refreshStatus\(\)/);
+});
+
+// A folder path is one long unbroken word. A grid column sized to its content
+// would grow past the panel and push LEN and the speed readout off the edge.
+test("a long folder path wraps inside the panel and the popup", () => {
+  assert.match(content, /\.body \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(content, /\.cards \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(content, /\.cname \{[^}]*overflow-wrap: anywhere/);
+  assert.match(content, /\.status \{[^}]*overflow-wrap: anywhere/);
+  assert.match(popupHtml, /section \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(popupHtml, /\.detail \{[^}]*overflow-wrap: anywhere/);
+});
+
+test("the folder dialog is polled until it closes, then the status refreshes", () => {
+  assert.match(background, /cardBrowse: \(\) => call\("\/cards\/browse", \{ method: "POST"/);
+  assert.match(background, /cardForget: \(\) => call\("\/cards\/forget", \{ method: "POST"/);
+  const fn = extract("browseFolder");
+  assert.match(fn, /type: "cardBrowse"/);
+  assert.match(fn, /state\.browsing/);
+  assert.match(fn, /type: "cards"/);
+  assert.match(fn, /browse_error/);
+  assert.match(fn, /refreshStatus\(\)/);
+  assert.match(popup, /samples go to the folder/);
 });
 
 test("the card list follows every status check and hides for USB", () => {

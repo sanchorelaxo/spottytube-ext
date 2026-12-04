@@ -16,7 +16,14 @@
   const LONG_PRESS_MS = 550;
   const POLL_MS = 1200;
   const POLL_LIMIT_MS = 16 * 60 * 1000;
+  const FOLDER_POLL_MS = 1000;
+  const FOLDER_WAIT_MS = 15 * 60 * 1000;   // the bridge gives up on the dialog then
   const RATE_MS = 500;
+  // How often the panel asks the bridge what can take a sample: often while
+  // nothing can (a cable just plugged in, a card just inserted), less once
+  // something can.
+  const STATUS_WAIT_MS = 5000;
+  const STATUS_READY_MS = 20000;
   const COUNTDOWN_MS = 200;
 
   // The band a voice lives in: 200 Hz to drop the rumble under it, 3 kHz to
@@ -28,7 +35,7 @@
 
   const ui = { collapsed: false, left: null, top: null,
              busy: false, timer: null, online: null, ready: false, transport: null,
-             notReadyText: null, shown: true };
+             notReadyText: null, shown: true, browsing: false, card: null };
 
   // --- page facts ---------------------------------------------------------
 
@@ -96,7 +103,9 @@
         font-size: 15px; line-height: 1; border-radius: 4px;
       }
       .fold:hover { color: #fff; background: #2a2e37; }
-      .body { padding: 10px; display: grid; gap: 9px; }
+      /* minmax(0, 1fr): a long unbroken line (a folder path) wraps instead of
+         widening the column past the panel. */
+      .body { padding: 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
       .times { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
       .cell { background: #0f1115; border: 1px solid #262a33; border-radius: 8px; padding: 6px 8px; }
       .cell label { display: block; font-size: 9px; letter-spacing: .12em; color: #7d8494; }
@@ -157,19 +166,20 @@
       .send:disabled { opacity: .45; cursor: default; }
       .status {
         font-size: 11px; line-height: 1.35; color: #98a0b0;
-        max-height: 84px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+        max-height: 84px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere;
       }
       .status.ok { color: #3ecf8e; }
       .status.err { color: #ff8a8a; }
       .status.busy { color: #f5c451; }
       .status a { color: #7fb4ff; }
-      .cards { display: grid; gap: 6px; }
+      .cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
       .card {
-        display: grid; gap: 5px; padding: 6px 8px; border-radius: 8px;
+        display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; padding: 6px 8px; border-radius: 8px;
         background: #0f1115; border: 1px solid #262a33;
       }
       .card.inuse { border-color: #2c5b46; }
-      .cname { font: 500 12px/1.3 ui-monospace, SFMono-Regular, monospace; color: #f0f1f4; }
+      .cname { font: 500 12px/1.3 ui-monospace, SFMono-Regular, monospace; color: #f0f1f4;
+               overflow-wrap: anywhere; }
       .cinfo { font-size: 10.5px; color: #7d8494; }
       .card.inuse .cinfo { color: #3ecf8e; }
       .cuse {
@@ -410,13 +420,37 @@
           : `follow the player's speed (now ${window.SpottySpeed.label(sp.player)})`);
 
     el.send.disabled = !s.complete || overDeck || ui.busy || !ui.ready;
-    el.send.textContent = ui.busy ? "Working\u2026" : "Send to deck";
+    el.send.textContent = ui.busy ? "Working\u2026" : sendLabel();
+    el.send.title = sendTitle();
 
     el.vid.textContent = videoId() || "no video";
     el.panel.classList.toggle("collapsed", ui.collapsed);
     el.fold.innerHTML = ui.collapsed ? "+" : "&#8211;";
     el.bar.style.cursor = "";
     renderCountdown(countdown.running() ? countdown.tick(Date.now()) : null);
+  }
+
+  // The button names where the sample goes now: the deck over USB, the card in
+  // a reader, or the folder standing in for it.
+  function destination() {
+    if (!ui.ready) return null;
+    if (ui.transport === "card") return ui.card && ui.card.folder ? "folder" : "card";
+    return ui.transport;
+  }
+
+  function sendLabel() {
+    const where = destination();
+    return where === "folder" ? "Save to folder"
+      : where === "card" ? "Save to card"
+      : "Send to deck";
+  }
+
+  function sendTitle() {
+    const where = destination();
+    if (where === "folder") return `saves to the folder ${ui.card.root}`;
+    if (where === "card") return `saves to the card in ${ui.card.root}`;
+    if (where === "usb") return "sends to the Spotykach over USB";
+    return "";
   }
 
   function showOffline(message) {
@@ -440,14 +474,16 @@
     el.dot.className = "dot off";
     el.dot.title = detail || "no usb device and no card";
     ui.notReadyText = detail || "no instrument — connect usb or insert the card";
-    setStatus(ui.notReadyText, "err");
+    // While the folder dialog is open, its "choose the folder" line stays.
+    if (!ui.browsing) setStatus(ui.notReadyText, "err");
     render();
   }
 
-  function showOnline(transport) {
+  function showOnline(transport, card = null) {
     ui.online = true;
     ui.ready = true;
     ui.transport = transport || null;
+    ui.card = card;
     el.dot.className = "dot on";
     el.dot.title = transport ? `ready over ${transport}` : "bridge running";
     render();
@@ -1133,7 +1169,7 @@
           : `${shipped} (from ${picked})`;
         setStatus(`saved \u2192 ${r.tape}/${r.slot}.WAV \u00b7 ${length}\n` +
                   `${r.mode === "append" ? "appended to the first free slot" : "bumped into slot 1"}` +
-                  ` \u00b7 via ${r.transport}` + warn, "ok");
+                  ` \u00b7 via ${r.folder ? "folder" : r.transport}` + warn, "ok");
         return true;
       }
       const detail = (job.stderr || job.stdout || "sampling tool failed").trim();
@@ -1176,7 +1212,7 @@
       return;
     }
 
-    showOnline();
+    showOnline(ui.transport, ui.card);
     const done = await pollJob(reply.job_id);
     ui.busy = false;
     render();
@@ -1200,11 +1236,22 @@
     return size ? `${size} \u00b7 ${state}` : state;
   }
 
-  function renderCards(list) {
+  function cardButton(label, title, onClick) {
+    const button = document.createElement("button");
+    button.className = "cuse";
+    button.textContent = label;
+    button.title = title;
+    button.addEventListener("click", () => onClick(button));
+    return button;
+  }
+
+  // ``folder``: the folder standing in for the card ({root, found, in_use}),
+  // shown with Forget. ``offerFolder``: add "Choose a folder…" at the end.
+  function renderCards(list, folder = null, offerFolder = false) {
     el.cards.textContent = "";
-    el.cards.hidden = !list || !list.length;
+    el.cards.hidden = (!list || !list.length) && !folder && !offerFolder;
     if (el.cards.hidden) return;
-    list.forEach((card) => {
+    (list || []).forEach((card) => {
       const row = document.createElement("div");
       row.className = card.in_use ? "card inuse" : "card";
       const name = document.createElement("div");
@@ -1223,15 +1270,31 @@
                    title: `creates an empty SK folder on ${card.root} and sends samples there` };
       }
       if (action) {
-        const button = document.createElement("button");
-        button.className = "cuse";
-        button.textContent = action.label;
-        button.title = action.title;
-        button.addEventListener("click", () => chooseCard(action.type, card.root, button));
-        row.append(button);
+        row.append(cardButton(action.label, action.title,
+                              (button) => chooseCard(action.type, card.root, button)));
       }
       el.cards.append(row);
     });
+    if (folder) {
+      const row = document.createElement("div");
+      row.className = folder.in_use ? "card inuse" : "card";
+      const name = document.createElement("div");
+      name.className = "cname";
+      name.textContent = folder.root;
+      const info = document.createElement("div");
+      info.className = "cinfo";
+      info.textContent = folder.in_use ? "folder · in use"
+        : folder.found ? "folder · used when no card is in"
+        : "folder · not found: is its drive connected?";
+      row.append(name, info, cardButton("Forget this folder",
+        "stop sending samples to this folder", forgetFolder));
+      el.cards.append(row);
+    }
+    if (offerFolder) {
+      el.cards.append(cardButton(folder ? "Choose another folder…" : "Choose a folder…",
+        "pick a folder to stand in for the SD card: samples go to SK/<tape>/<slot>.WAV inside it",
+        browseFolder));
+    }
   }
 
   async function syncCards(status) {
@@ -1246,7 +1309,58 @@
     }
     const list = reply.cards || [];
     const setUp = list.filter((card) => card.sk).length;
-    renderCards(status.ready && setUp < 2 ? null : list);
+    // A folder stands in only while no set-up card is in, so it is offered
+    // then, and its row stays visible while samples go there.
+    const folder = reply.folder || null;
+    const offerFolder = setUp === 0 && (!status.ready || Boolean(folder && folder.in_use));
+    const showList = !(status.ready && setUp < 2);
+    renderCards(showList ? list : null, setUp === 0 ? folder : null, offerFolder);
+  }
+
+  // The bridge opens the system's folder dialog and answers at once; the pick
+  // lands in /cards when the dialog closes, so poll until it is shut.
+  async function browseFolder(button) {
+    button.disabled = true;
+    const reply = await ask({ type: "cardBrowse" });
+    if (!reply.ok) {
+      button.disabled = false;
+      setStatus(reply.error || "the bridge could not open a folder dialog", "err");
+      return;
+    }
+    ui.browsing = true;
+    setStatus("choose the folder in the window that opened", "busy");
+    let state = reply;
+    const end = Date.now() + FOLDER_WAIT_MS;
+    while (state.ok && state.browsing && Date.now() < end) {
+      await sleep(FOLDER_POLL_MS);
+      state = await ask({ type: "cards" });
+    }
+    ui.browsing = false;
+    button.disabled = false;
+    ui.notReadyText = null;
+    if (!state.ok) {
+      setStatus(state.error || "the bridge stopped answering", "err");
+    } else if (state.browse_error) {
+      setStatus(`no folder dialog: ${state.browse_error}`, "err");
+    } else if (state.folder && state.folder.in_use) {
+      setStatus(`samples go to ${state.folder.root}`, "ok");
+    } else {
+      setStatus("");
+    }
+    refreshStatus();
+  }
+
+  async function forgetFolder(button) {
+    button.disabled = true;
+    const reply = await ask({ type: "cardForget" });
+    if (!reply.ok) {
+      button.disabled = false;
+      setStatus(reply.error || "the bridge could not forget the folder", "err");
+      return;
+    }
+    ui.notReadyText = null;
+    setStatus("");
+    refreshStatus();
   }
 
   async function chooseCard(type, cardRoot, button) {
@@ -1296,11 +1410,20 @@
     clearInterval(cdTimer);
     document.removeEventListener("yt-navigate-finish", onNavigate, true);
     document.removeEventListener("yt-page-data-updated", onNavigate, true);
+    document.removeEventListener("visibilitychange", onVisible);
     root.remove();
+  }
+
+  // Back on the tab after plugging something in: check at once.
+  function onVisible() {
+    if (document.visibilityState !== "visible") return;
+    if (!alive()) teardown();
+    else if (ui.shown) refreshStatus();
   }
 
   let rateTimer = null;
   let statusTimer = null;
+  let lastCheck = 0;
   let hrefTimer = null;
   let cdTimer = null;
 
@@ -1372,6 +1495,7 @@
   async function refreshStatus() {
     if (checking) return;
     checking = true;
+    lastCheck = Date.now();
     try {
       const status = await ask({ type: "status" });
       if (status.offline) {
@@ -1390,7 +1514,7 @@
           || "no usb device and no card — connect usb or insert the card");
         return;
       }
-      showOnline(status.transport);
+      showOnline(status.transport, status.card || null);
       // Clear the line showNotReady put there, and only that line.
       if (!ui.busy && ui.notReadyText && el.status.textContent === ui.notReadyText) {
         setStatus("");
@@ -1457,9 +1581,13 @@
   // both the seconds readout and the blink honest without burning the page.
   cdTimer = setInterval(tickCountdown, COUNTDOWN_MS);
   // The Spotykach drops out of transfer mode on its own, so re-check even when
-  // the page does nothing; the dot has to go red on its own too.
+  // the page does nothing; the dot has to go red on its own too, and green
+  // again without a page reload.
   statusTimer = setInterval(() => {
     if (!alive()) teardown();
-    else if (ui.shown) refreshStatus();
-  }, 20000);
+    else if (ui.shown && Date.now() - lastCheck >= (ui.ready ? STATUS_READY_MS : STATUS_WAIT_MS)) {
+      refreshStatus();
+    }
+  }, STATUS_WAIT_MS);
+  document.addEventListener("visibilitychange", onVisible);
 })();

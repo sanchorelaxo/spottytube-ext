@@ -453,6 +453,23 @@ class TestNotReadyHint(unittest.TestCase):
         hint = self.hint(self.MISSING, roots=[Path("E:/")], usb=True)
         self.assertIn("Set up as Spotykach card", hint)
 
+    def test_nothing_found_offers_a_folder(self):
+        for usb in (True, False):
+            self.assertIn("choose a folder below", self.hint(self.MISSING, usb=usb))
+
+    def test_a_chosen_folder_that_is_gone_is_named(self):
+        with mock.patch.object(sample_tool.cards, "folder", return_value="X:/copy"):
+            hint = self.hint(self.MISSING, usb=True)
+        self.assertIn("X:/copy is not there", hint)
+        self.assertIn("choose another folder below", hint)
+
+    def test_a_read_only_folder_is_not_sent_to_a_lock_switch(self):
+        hint = self.hint({"ready": False, "card": {"present": True, "folder": True,
+                                                    "root": "X:/copy"}})
+        self.assertIn("choose another folder", hint)
+        self.assertNotIn("lock switch", hint)
+
+
     @unittest.skipIf(os.name == "nt", "Linux lists system FAT mounts")
     def test_linux_never_calls_a_system_mount_a_locked_card(self):
         efi = Path("/boot/efi")
@@ -493,6 +510,23 @@ class TestNotReadyHint(unittest.TestCase):
         for usb in (False, True):
             with self.subTest(usb=usb):
                 self.assertIn("2 Spotykach cards", self.hint(report, usb=usb))
+
+
+class TestFolderStatus(CardFixture):
+    """A folder chosen in the panel reads as the card in /status."""
+
+    def test_status_marks_the_folder_and_sends_samples_there(self):
+        folder = self.root / "copy"
+        (folder / "SK").mkdir(parents=True)
+        with mock.patch.object(sample_tool.cards, "folder", return_value=str(folder)), \
+             mock.patch.object(sk_install.sk_usb, "find_serial_port", return_value=None), \
+             mock.patch.object(sk_install.sk_usb, "find_midi_port", return_value=None):
+            report = sample_tool.status_report(search_roots=[])
+        self.assertTrue(report["ready"], report)
+        self.assertEqual(report["transport"], "card")
+        self.assertEqual(report["card"]["root"], str(folder))
+        self.assertTrue(report["card"]["folder"])
+        self.assertIn("folder", report["card"]["detail"])
 
 
 class TestSeveralCards(unittest.TestCase):
@@ -1971,6 +2005,14 @@ class TestBeatSliceOrchestration(CardFixture):
                 str(source), "0:00", "0:01", card=self.root,
                 cache_dir=str(self.root / "cache"), install=True,
                 transport="card")
+
+    def test_the_result_says_when_the_card_was_the_chosen_folder(self):
+        # The panel's saved line then says "via folder", not "via card".
+        source = self.root / "source.wav"
+        source.write_bytes(wav(1, seconds=1))
+        self.assertFalse(self.build(source).as_dict()["folder"])
+        with mock.patch.object(sample_tool.cards, "folder", return_value=str(self.root)):
+            self.assertTrue(self.build(source).as_dict()["folder"])
 
     def test_beat_slice_warn_when_no_beats_sets_warning_and_still_installs(self):
         source = self.root / "source.wav"

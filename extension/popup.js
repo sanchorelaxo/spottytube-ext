@@ -114,6 +114,8 @@ function showCard(status) {
     setDetail(el.card, status.error || "the bridge could not check the card", true);
   } else if (status.ready && status.transport === "usb") {
     setDetail(el.card, "Ready: the Spotykach is connected over USB.");
+  } else if (status.ready && status.card.folder) {
+    setDetail(el.card, `Ready: samples go to the folder ${status.card.root}.`);
   } else if (status.ready) {
     setDetail(el.card, `Ready: samples go to the card in ${status.card.root}.`);
   } else {

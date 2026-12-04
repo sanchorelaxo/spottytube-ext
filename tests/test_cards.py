@@ -139,5 +139,61 @@ class TestLabel(unittest.TestCase):
         self.assertIsInstance(volumes.label(system), str)
 
 
+
+class TestFolder(CardsCase):
+    """A folder chosen in the dialog stands in for the card."""
+
+    def test_with_no_set_up_card_the_folder_is_used(self):
+        folder = self.card("copy")
+        blank = self.card("E", sk=False)
+        self.assertEqual(cards.pick([blank], "", str(folder)), folder)
+
+    def test_a_set_up_card_in_a_reader_wins(self):
+        folder, card = self.card("copy"), self.card("E")
+        self.assertEqual(cards.pick([card], "", str(folder)), card)
+
+    def test_several_cards_still_ask_instead_of_using_the_folder(self):
+        folder = self.card("copy")
+        self.assertIsNone(cards.pick([self.card("E"), self.card("F")], "", str(folder)))
+
+    def test_a_folder_whose_drive_is_gone_is_not_used(self):
+        gone = self.root / "unplugged"
+        self.assertIsNone(cards.pick([], "", str(gone)))
+        row = cards.listing([], "", str(gone))["folder"]
+        self.assertEqual(row, {"root": str(gone), "found": False, "in_use": False})
+
+    def test_the_listing_marks_the_folder_in_use(self):
+        folder = self.card("copy")
+        listed = cards.listing([], "", str(folder))
+        self.assertEqual(listed["using"], str(folder))
+        self.assertTrue(listed["folder"]["in_use"])
+        self.assertIsNone(cards.listing([], "", "")["folder"])
+
+    def test_use_folder_creates_sk_and_remembers_it(self):
+        self.settings.write_text(json.dumps({"card_root": "E:\\"}))
+        target = self.root / "samples"
+        target.mkdir()
+        self.assertEqual(cards.use_folder(target), target)
+        self.assertTrue((target / "SK").is_dir())
+        self.assertEqual(cards.folder(), str(target))
+        self.assertEqual(cards.chosen(), "E:\\", "the card choice stays")
+        self.assertEqual(cards.pick([], ""), target)
+
+    def test_picking_the_sk_folder_itself_means_the_folder_around_it(self):
+        target = self.card("copy")
+        self.assertEqual(cards.use_folder(target / "SK"), target)
+        self.assertFalse((target / "SK" / "SK").exists())
+
+    def test_a_missing_folder_is_refused(self):
+        with self.assertRaises(ValueError):
+            cards.use_folder(self.root / "nowhere")
+
+    def test_forget_clears_only_the_folder(self):
+        cards.use_folder(self.card("copy"))
+        cards.forget_folder()
+        self.assertEqual(cards.folder(), "")
+        self.assertTrue((self.root / "copy" / "SK").is_dir(), "nothing is deleted")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

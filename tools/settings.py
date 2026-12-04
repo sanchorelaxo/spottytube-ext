@@ -293,6 +293,17 @@ SCHEMA = [
                 "folder is in a reader. Set by choosing a card in the panel. "
                 "Empty: the only such card.",
     },
+    {
+        # Picked in a folder dialog the bridge opens, never typed, so a
+        # request can't name a folder to write into.
+        "key": "card_folder", "section": "bridge", "scope": "tool",
+        "label": "Folder in place of the card", "control": "text", "default": "",
+        "hidden": True,
+        "help": "A folder that stands in for the SD card when no Spotykach "
+                "is on USB and no card with an SK folder is in a reader: "
+                "samples go to SK/<tape>/<slot>.WAV inside it. Set with "
+                "\"Choose a folder\" in the panel. Empty: none.",
+    },
 
     # --- advanced: the ffmpeg knobs, collapsed in the panel ----------------
     {

@@ -14,6 +14,9 @@ can hand a time range to the Spotykach.
     GET  /cards                                  -> the cards the panel can offer
     POST /cards/use    {"root"}                  -> remember that card
     POST /cards/setup  {"root"}                  -> create its SK folder, use it
+    POST /cards/browse                           -> open a folder dialog; the pick
+                                                    stands in for the card
+    POST /cards/forget                           -> stop using that folder
     POST /stop                                   -> answer, then exit 0
     GET  /health                                 -> tool present, card visible
 
@@ -57,6 +60,8 @@ DEFAULT_PORT = 8765
 # still override it.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TOOL = PROJECT_ROOT / "tools" / "sample_tool.py"
+FOLDER_DIALOG = PROJECT_ROOT / "tools" / "folder_dialog.py"
+FOLDER_DIALOG_SECONDS = 900   # a dialog left open longer is given up on
 
 # The settings schema is the single source of truth shared with the tool and
 # the widget; wav_builder writes SK/config.txt for the device-scope keys.
@@ -128,6 +133,62 @@ def visible_card(mounts_path=None):
     roots = volumes.fat_roots(mounts_path) if mounts_path else card_roots()
     root = cards.pick(roots)
     return str(root) if root is not None else None
+
+
+class FolderPicker:
+    """The panel's "Choose a folder": one system dialog at a time.
+
+    The dialog runs as its own process (tools/folder_dialog.py) on a thread,
+    so the request that opens it returns at once and the panel polls /cards
+    until ``browsing`` is false. The folder comes from the dialog, never from
+    a request, so nobody but the person at the screen can name one.
+    """
+
+    def __init__(self, run=subprocess.run, use=cards.use_folder):
+        self._run = run
+        self._use = use
+        self._lock = threading.Lock()
+        self.browsing = False
+        self.error = None
+
+    def state(self):
+        return {"browsing": self.browsing, "browse_error": self.error}
+
+    def start(self, initial=None):
+        """Open the dialog; False when one is open already."""
+        with self._lock:
+            if self.browsing:
+                return False
+            self.browsing = True
+            self.error = None
+        thread = threading.Thread(target=self.pick, args=(initial,), daemon=True,
+                                  name="folder-dialog")
+        thread.start()
+        return True
+
+    def pick(self, initial=None):
+        try:
+            chosen = self.ask(initial)
+            if chosen:
+                self._use(chosen)
+        except (OSError, ValueError, subprocess.SubprocessError) as failure:
+            self.error = str(failure)
+        finally:
+            self.browsing = False
+
+    def ask(self, initial=None):
+        """The folder picked, or None when the dialog was cancelled."""
+        argv = [sys.executable, str(FOLDER_DIALOG)]
+        if initial:
+            argv += ["--initial", str(initial)]
+        extra = {"creationflags": 0x08000000} if os.name == "nt" else {}  # no console
+        done = self._run(argv, capture_output=True, encoding="utf-8",
+                         errors="replace", timeout=FOLDER_DIALOG_SECONDS,
+                         env=dict(os.environ, PYTHONUTF8="1"), **extra)
+        if done.returncode != 0:
+            raise ValueError((done.stderr or "").strip()
+                             or f"the folder dialog exited with {done.returncode}")
+        return done.stdout.strip() or None
 
 
 def run_tool(argv, timeout):
@@ -466,7 +527,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/cards":
-            self._send(200, {"ok": True, **cards.listing(card_roots())})
+            self._send(200, {"ok": True, **cards.listing(card_roots()),
+                             **self.bridge.picker.state()})
             return
 
         if path.startswith("/jobs/"):
@@ -507,6 +569,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route in ("/cards/use", "/cards/setup"):
             self._post_card(route.rsplit("/", 1)[1])
+            return
+        if route == "/cards/browse":
+            self._read_json()
+            self.bridge.picker.start(cards.folder() or None)
+            self._send(200, {"ok": True, **self.bridge.picker.state()})
+            return
+        if route == "/cards/forget":
+            self._read_json()
+            try:
+                cards.forget_folder()
+            except (OSError, ValueError) as failure:
+                self._send(500, {"ok": False, "error":
+                                 f"could not save the choice: {failure}"})
+                return
+            self._send(200, {"ok": True, **cards.listing(card_roots()),
+                             **self.bridge.picker.state()})
             return
         if route != "/sample":
             self._send(404, {"ok": False, "error": "not found"})
@@ -715,11 +793,13 @@ class BridgeServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
     token: str
     store: JobStore
+    picker: FolderPicker
 
     def __init__(self, address, token="", tool=DEFAULT_TOOL, python=None):
         super().__init__(address, Handler)
         self.token = token
         self.store = JobStore(tool, python=python)
+        self.picker = FolderPicker()
 
 
 def make_server(host=DEFAULT_HOST, port=DEFAULT_PORT, tool=DEFAULT_TOOL,

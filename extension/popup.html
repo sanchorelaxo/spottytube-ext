@@ -14,7 +14,7 @@
     }
     .name { font-weight: 600; letter-spacing: .02em; }
     .ver { font-size: 10px; opacity: .45; }
-    section { padding: 10px 12px; display: grid; gap: 8px; }
+    section { padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
     section + section { border-top: 1px solid #262a33; }
     .switch { display: flex; align-items: center; gap: 8px; cursor: pointer; }
     .switch input { width: 16px; height: 16px; margin: 0; accent-color: #3ecf8e; cursor: pointer; }
@@ -22,7 +22,7 @@
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #6b7280; flex: none; }
     .dot.on { background: #3ecf8e; box-shadow: 0 0 6px #3ecf8e88; }
     .dot.off { background: #e5484d; }
-    .detail { font-size: 11.5px; color: #98a0b0; white-space: pre-wrap; word-break: break-word; }
+    .detail { font-size: 11.5px; color: #98a0b0; white-space: pre-wrap; overflow-wrap: anywhere; }
     .detail.err { color: #ff8a8a; }
     .detail code {
       font: 11px ui-monospace, SFMono-Regular, monospace; color: #e8e9ec;

@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import threading
 import time
 import unittest
@@ -639,6 +640,71 @@ class TestCards(ServerCase):
         self.assertEqual(status, 409)
         self.assertIn("lock switch", body["error"])
         self.assertFalse((self.blank / "SK").exists())
+
+
+
+class TestFolderPicker(TestCards):
+    """Choose a folder: the bridge opens the dialog, the pick comes from it."""
+
+    def dialog(self, stdout="", code=0, stderr=""):
+        def run(argv, **kwargs):
+            self.argv = argv
+            return subprocess.CompletedProcess(argv, code, stdout, stderr)
+        return bridge.FolderPicker(run=run)
+
+    def wait_closed(self):
+        deadline = time.monotonic() + 5
+        while self.server.picker.browsing and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+    def test_browse_opens_the_dialog_and_the_pick_stands_in_for_the_card(self):
+        (self.e / "SK").rmdir()          # nothing set up in a reader
+        target = self.tmp / "samples"
+        target.mkdir()
+        self.server.picker = self.dialog(stdout=str(target) + "\n")
+        status, body, _ = self.request("/cards/browse", "POST", {})
+        self.assertEqual(status, 200, body)
+        self.wait_closed()
+        self.assertEqual(Path(self.argv[1]), bridge.FOLDER_DIALOG)
+        _, body, _ = self.request("/cards")
+        self.assertFalse(body["browsing"])
+        self.assertIsNone(body["browse_error"])
+        self.assertEqual(body["folder"]["root"], str(target))
+        self.assertTrue(body["folder"]["in_use"])
+        self.assertTrue((target / "SK").is_dir())
+        self.assertEqual(bridge.visible_card(), str(target))
+
+    def test_a_request_cannot_name_the_folder(self):
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        self.server.picker = self.dialog(stdout="")      # cancelled
+        self.request("/cards/browse", "POST", {"root": str(elsewhere)})
+        self.wait_closed()
+        self.assertFalse((elsewhere / "SK").exists())
+        _, body, _ = self.request("/cards")
+        self.assertIsNone(body["folder"])
+
+    def test_no_dialog_on_this_system_is_reported(self):
+        self.server.picker = self.dialog(code=2, stderr="no screen for a folder dialog\n")
+        self.request("/cards/browse", "POST", {})
+        self.wait_closed()
+        _, body, _ = self.request("/cards")
+        self.assertEqual(body["browse_error"], "no screen for a folder dialog")
+
+    def test_a_page_cannot_open_the_dialog(self):
+        self.server.picker = self.dialog(stdout=str(self.tmp))
+        status, _, _ = self.request("/cards/browse", "POST", {},
+                                    origin="https://example.com")
+        self.assertEqual(status, 403)
+        self.assertFalse(self.server.picker.browsing)
+
+    def test_forget_goes_back_to_no_folder(self):
+        target = self.tmp / "samples"
+        target.mkdir()
+        bridge.cards.use_folder(target)
+        status, body, _ = self.request("/cards/forget", "POST", {})
+        self.assertEqual(status, 200, body)
+        self.assertIsNone(body["folder"])
 
 
 if __name__ == "__main__":

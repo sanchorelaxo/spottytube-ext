@@ -262,6 +262,12 @@ in a card reader.
    when two Spotykach cards are in and SpottyTube can't tell which one you
    mean. It remembers your choice.
 
+   With no Spotykach on USB and no card found, the list offers "Choose a
+   folder…". Pick any folder in the window that opens: samples go into an SK
+   folder inside it, laid out as on the card, so you can copy them to the
+   card later. "Forget this folder" stops that. A card with an SK folder in a
+   reader is always used before the folder.
+
 To stop the bridge without uninstalling, click the SpottyTube button in the
 browser toolbar and choose Stop. It stays off until you choose Start in the
 same window, or until you next sign in to Windows (signing in to Chrome

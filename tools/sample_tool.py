@@ -179,6 +179,8 @@ class SampleResult:
     # Length of the WAV that ships, after the speed and any beat cut: the
     # picked range (end - start) is only where it came from.
     seconds: float | None = None
+    # True when the "card" was the folder chosen to stand in for it.
+    folder: bool = False
 
     def as_dict(self):
         return {
@@ -198,6 +200,7 @@ class SampleResult:
             "mode": self.mode,
             "warning": self.warning,
             "seconds": self.seconds,
+            "folder": self.folder,
         }
 
 
@@ -1105,6 +1108,14 @@ def status_report(card=None, search_roots=None):
             "writable": info.writable,
             "detail": "mounted" if info.writable else "mounted read-only",
         })
+        try:
+            chosen_folder = cards.folder()
+        except Exception:                            # noqa: BLE001
+            chosen_folder = ""
+        if chosen_folder and cards.same(root, chosen_folder):
+            report["card"]["folder"] = True
+            report["card"]["detail"] = ("folder in place of the card" if info.writable
+                                        else "folder in place of the card, read-only")
     elif root is not None:
         report["card"]["detail"] = f"{root} has no SK/ folder"
     else:
@@ -1147,6 +1158,8 @@ def not_ready_hint(report, roots=None):
     if card.get("several"):
         return (f"{len(card['several'])} Spotykach cards are in: choose the "
                 "one to use below")
+    if card["present"] and card.get("folder"):
+        return f"the folder {card['root']} is read-only: choose another folder below"
     if card["present"]:
         return f"the card in {card['root']} is read-only: check its lock switch"
     roots = list(_mounted_fat_roots() if roots is None else roots)
@@ -1158,10 +1171,15 @@ def not_ready_hint(report, roots=None):
                     "choose \"Set up as Spotykach card\" below")
     if roots and os.name == "nt":
         return f"the card in {roots[0]} is read-only: check its lock switch"
+    chosen_folder = cards.folder()
+    if chosen_folder:
+        return (f"the folder {chosen_folder} is not there: connect its drive, "
+                "or choose another folder below")
     if sk_install.sk_usb.SUPPORTED:
-        return ("no Spotykach found: connect it over USB (rear USB-C port), or "
-                "put its SD card in a card reader")
-    return "no card found: put the Spotykach's SD card in a card reader"
+        return ("no Spotykach found: connect it over USB (rear USB-C port), put "
+                "its SD card in a card reader, or choose a folder below")
+    return ("no card found: put the Spotykach's SD card in a card reader, or "
+            "choose a folder below")
 
 
 def _plausible(transport, card_root):
@@ -1387,6 +1405,8 @@ def build_sample(url, start, end, card=None, cache_dir=None,
     if placement.transport == "card":
         result.card_path = sk_install.CardTransport(card_root).slot_path(
             placement.tape, placement.slot)
+        chosen_folder = cards.folder()
+        result.folder = bool(chosen_folder) and cards.same(card_root, chosen_folder)
     return result
 
 
