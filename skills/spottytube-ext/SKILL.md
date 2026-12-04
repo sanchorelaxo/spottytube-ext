@@ -16,7 +16,7 @@ An MV3 browser extension plus a local bridge (127.0.0.1:8765) plus a CLI
 sampler. The tool downloads audio, cuts a range with ffmpeg, re-headers it as a
 plain 48 kHz float WAV, and lands it on a Spotykach tape/slot over USB or SD.
 Repo: ~/Documents/git/spottytube-ext (extension/, bridge/, tools/,
-tests/, install-linux.sh).
+tests/, install.sh).
 
 ## When to Use
 
@@ -25,6 +25,48 @@ Any work in ~/Documents/git/spottytube-ext: the MV3 extension
 (tools/), the settings schema, or the USB/SD install path. Work here is strict
 TDD with real files, one phase per commit; design docs precede multi-step
 changes.
+
+## The e2e/ browser harness: re-use before rewriting
+
+Real end-to-end drives of the live widget live in e2e/: `cdp.mjs` is a
+no-install CDP library (targets(), version(), rpc(), evalIn(), waitForTarget(),
+and detectBrowser()), and `e2e_send.mjs` is a thin driver that imports its
+primitives from cdp.mjs instead of inlining them. Node 22+ only (global fetch
+and WebSocket; there is no package.json and no npm step).
+
+When a new area needs a live-browser test (a different widget control, a new
+panel row, a login wall, a different transport), EXTEND the harness, never
+throw away and rewrite it:
+
+- Pull the shared CDP plumbing (target discovery, rpc, evalIn, detection) from
+  cdp.mjs; add a new exported primitive there only when it is genuinely
+  reusable, and keep the one-off flow byte-specific in the driver script.
+- Copy e2e_send.mjs to a new driver for the new flow and change only the
+  flow, keeping the DEBUG/VIDEO/etc. env-knob pattern so the same driver
+  retargets across Chrome / Brave / Chromium without editing code.
+- Do NOT re-inline evalIn/rpc/targets in a new script -- that is how the old
+  scratch driver and the repo driver drifted into two divergent copies.
+
+### Browser detection is the process name, not the CDP string
+
+Every Chromium family reports `product: "Chrome/x"` over CDP, and the
+Flatpak/Snap builds strip their brand token from the User-Agent (a Flatpak
+Brave on :9333 answers /json/version with "Chrome/158" and a plain Chrome UA).
+So detection must be layered, and detectBrowser() in cdp.mjs already is:
+
+1. Linux process name (authoritative): resolve the pid listening on the debug
+   port (`ss -ltnp "sport = :PORT"`) and read /proc/<pid>/comm, then classify
+   brave / chromium / chrome / edge / unknown from the binary name.
+2. CDP product string, then User-Agent token, as the fallback only (non-Linux,
+   a remote browser, or no /proc access) -- it cannot separate Chrome from
+   Brave, it only reports "chrome" for both.
+
+A run prints a `BROWSER:` summary line first (e2e_send.mjs), so a drive is
+self-describing about which engine and brand it touched. The broken-extension
+wake / SET-pointerdown / worker-capture gotchas live in e2e/README.md -- read
+it before building a new drive, and extend it when a new flow teaches a new
+one. e2e/ is the durable home for these files: they must survive scratch
+pruning, so never leave the only copy in ~/.hermes/cache/scratch.
 
 ## Adding or changing a setting: schema-first
 
@@ -221,6 +263,15 @@ bump is describing drift, not a decision.
 
 ## Pitfalls
 
+- The extension pins the bridge URL in TWO places that must change together:
+  `extension/background.js` `BASE` and `extension/manifest.json`
+  `host_permissions` (both `http://127.0.0.1:8765`). To end-to-end test a
+  branch whose bridge adds endpoints the live bridge lacks, run that branch's
+  bridge on a scratch port and load a scratch copy of `extension/` with both
+  pins repointed at that port — never stop or repoint the live
+  `spottytube-bridge.service` on 8765, which is serving the user's installed
+  extension.
+
 - A settings row that only means something under another row is greyed with a
   `sync<Name>()` helper called at the END of `renderFields` (see
   `syncModelPicker`, `syncSliceDeps`): it registers a `change` listener on the
@@ -350,7 +401,7 @@ bump is describing drift, not a decision.
   own policy. Prove the degrade on the DELIVERED sample under a throwaway PATH
   directory of symlinks to every real tool except the one, so shutil.which
   genuinely returns None while ffmpeg and the rest still resolve; a stub of the
-  resolver proves nothing. install-linux.sh REPORTS an optional dependency, it never
+  resolver proves nothing. install.sh REPORTS an optional dependency, it never
   installs one: the path when found, a warning plus the install command on
   stderr when not. Pin the docs to the installer -- a test reads README and
   INSTALL and fails when either drops the package name or its install line.
@@ -371,6 +422,20 @@ bump is describing drift, not a decision.
 - Cut vs retime. extract_segment is the plain slice (never speeded);
   retime_segment re-records it and enforces the deck ceiling at every speed.
   The  ceiling is on STORED length = range / speed, not on the picked range.
+- **The job's `seconds` is the SHIPPED length, not the picked range.** When
+  `slice_to_beat` is on, `_apply_beat_slice` re-cuts the finished segment to
+  its own beat bounds AFTER the retime and final filters, so a verbatim
+  delivery of the picked range can come back far shorter than end-start —
+  measured 5 s picked landing as 1.57 s on a jazz/uneven source under
+  `slice_boundary: hard` + `slice_pad_ms: 5`. A `result.warning` of null plus a
+  shortened file is PROOF the slice RAN (the warn/skip policy would otherwise
+  have set a non-null warning); the aggressive shrink is the feature working,
+  not a truncation bug. Before reporting a bug, confirm the shipped WAV's real
+  duration with ffprobe (never trust the field on its own), and check the three
+  slice levers — `slice_to_beat`, `slice_boundary`, `slice_pad_ms` — plus that
+  aubio is present system-wide rather than only in the agent venv: the bridge's
+  service PATH uses `/usr/bin/python3`, which can see `/usr/lib/python3/dist-packages/aubio`
+  while the agent shell cannot.
 - Loading a tools/*.py module from a standalone probe or script: register it
   in sys.modules[name] before exec_module. A module-level @dataclass otherwise
   dies with AttributeError: 'NoneType' object has no attribute '__dict__',
@@ -596,7 +661,7 @@ and the non-destructive acceptance probe.
   because a plan that schedules generic TDD steps produces tests the repo's
   discovery never collects and defaults nothing asserts.
 - New vendored data files (model blobs, fixtures) follow the wav_builder rule,
-  not a download: land them under tools/, add the install-linux.sh line that ships
+  not a download: land them under tools/, add the install.sh line that ships
   them, and pin a sha256 in the same change. Verify by installing to a scratch
   prefix and checking the file arrived, since nothing in the repo fetches or
   hashes it for you. A bundled asset also needs the install guard that fails
