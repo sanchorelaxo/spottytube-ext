@@ -434,8 +434,9 @@ class TestNotReadyHint(unittest.TestCase):
         # The panel shows no button for it, so the line must not ask for one.
         locked = Path("D:/")
         hint = self.hint(self.MISSING, roots=[locked], locked=[locked])
-        self.assertIn("lock switch", hint)
         self.assertNotIn("Set up", hint)
+        if os.name == "nt":       # removable drives only, so it is a card
+            self.assertIn("lock switch", hint)
 
     def test_the_drive_that_can_be_set_up_is_the_one_named(self):
         locked, blank = Path("D:/"), Path("E:/")
@@ -443,8 +444,20 @@ class TestNotReadyHint(unittest.TestCase):
         self.assertIn(str(blank), hint)
         self.assertIn("Set up as Spotykach card", hint)
 
-    def test_where_usb_works_the_panel_keeps_its_own_text(self):
-        self.assertIsNone(self.hint(self.MISSING, usb=True))
+    def test_where_usb_works_nothing_found_names_both_ways_in(self):
+        hint = self.hint(self.MISSING, usb=True)
+        self.assertIn("USB", hint)
+        self.assertIn("card reader", hint)
+
+    def test_card_hints_still_show_where_usb_works(self):
+        hint = self.hint(self.MISSING, roots=[Path("E:/")], usb=True)
+        self.assertIn("Set up as Spotykach card", hint)
+
+    @unittest.skipIf(os.name == "nt", "Linux lists system FAT mounts")
+    def test_linux_never_calls_a_system_mount_a_locked_card(self):
+        efi = Path("/boot/efi")
+        hint = self.hint(self.MISSING, roots=[efi], usb=True, locked=[efi])
+        self.assertNotIn("lock switch", hint)
 
     def test_a_ready_bridge_needs_no_hint(self):
         self.assertIsNone(self.hint({"ready": True}))

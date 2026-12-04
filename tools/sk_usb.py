@@ -19,12 +19,14 @@ Audio goes in through UPLOAD_BEGIN / UPLOAD_DATA* / UPLOAD_COMMIT. The device
 writes a temp file and only replaces the slot after the CRC and the header
 check, so a failed upload keeps the previous sample.
 
-No third-party modules: the serial port is a raw termios file and MIDI is
-driven through alsa-utils' ``amidi``, which every ALSA install ships.
+No third-party modules. On Linux the serial port is a raw termios file and
+MIDI is driven through alsa-utils' ``amidi``, which every ALSA install ships.
+On Windows sk_usb_windows.py finds the COM port in the registry, opens it
+through ctypes and sends the SysEx through winmm.
 
-Linux only for now. On other systems the module still imports, so the SD card
-route works, and every way into the device raises :class:`DeviceNotFound` with
-:data:`UNSUPPORTED`.
+Linux and Windows for now. On other systems the module still imports, so the
+SD card route works, and every way into the device raises
+:class:`DeviceNotFound` with :data:`UNSUPPORTED`.
 """
 
 from __future__ import annotations
@@ -48,10 +50,20 @@ try:
 except ImportError:          # Windows has no termios
     termios = None
 
-#: The port finder reads /sys and the mode switch needs amidi: both Linux.
-SUPPORTED = sys.platform.startswith("linux")
-UNSUPPORTED = ("USB transfer only works on Linux for now; put the Spotykach's "
-               "SD card in this computer instead")
+#: Linux reads /sys and runs amidi; Windows reads the registry and uses winmm.
+SUPPORTED = sys.platform.startswith("linux") or os.name == "nt"
+UNSUPPORTED = ("USB transfer only works on Linux and Windows for now; put the "
+               "Spotykach's SD card in this computer instead")
+
+#: How long to wait for the SysEx reply before sending it once more, as
+#: usb-transfer's enterReplyMs: the device may first have to mount its card.
+ENTER_REPLY_WAITS = (2.0, 3.0)
+
+
+def _windows():
+    """sk_usb_windows, imported on first use so other systems never load it."""
+    import sk_usb_windows
+    return sk_usb_windows
 
 USB_VENDOR_ID = 0x0483
 USB_PRODUCT_ID = 0x5740
@@ -183,12 +195,18 @@ def find_serial_port(wait=0.0):
     """
     override = os.environ.get("SPOTTY_USB_PORT")
     if override:
+        if os.name == "nt":          # a COM name such as COM5
+            return override if override.upper() in _windows().active_com_ports() else None
         if not Path(override).exists():
             return None
         return override if _node_ready(override) else None
 
     deadline = time.monotonic() + max(wait, 0.0)
     while True:
+        if os.name == "nt":
+            ports = _windows().serial_ports(USB_VENDOR_ID, USB_PRODUCT_ID)
+            if ports:
+                return ports[0]
         for sys_path in sorted(glob.glob("/sys/class/tty/ttyACM*")):
             ids = _usb_ids(sys_path)
             if ids != (USB_VENDOR_ID, USB_PRODUCT_ID):
@@ -205,7 +223,16 @@ _AMIDI_LINE = re.compile(r"^(?:IO|I|O)\s+(\S+)\s+(.*)$")
 
 
 def find_midi_port():
-    """The ALSA rawmidi port of a Spotykach in MIDI mode, or None."""
+    """The MIDI port of a Spotykach in MIDI mode, or None.
+
+    Linux: the ALSA rawmidi device (``hw:1,0,0``). Windows: the winmm name.
+    """
+    if os.name == "nt":
+        try:
+            found = _windows().find_named(_windows().midi_outputs(), "spotykach")
+        except OSError:
+            return None
+        return found[1] if found else None
     amidi = shutil.which("amidi")
     if amidi is None:
         return None
@@ -241,6 +268,8 @@ def enter_transfer_mode(midi_port=None, timeout=4.0):
     """
     if not SUPPORTED:
         raise DeviceNotFound(UNSUPPORTED)
+    if os.name == "nt":
+        return enter_transfer_mode_windows()
     amidi = shutil.which("amidi")
     if amidi is None:
         raise DeviceNotFound("alsa-utils is missing (needs amidi)")
@@ -269,16 +298,67 @@ def enter_transfer_mode(midi_port=None, timeout=4.0):
                 status = parse_sysex_reply(buffer)
                 if status is not None:
                     if status != 0:
-                        raise DeviceError(status, message={
-                            1: "Spotykach is busy (loading, saving or recording)",
-                            2: "no SD card in Spotykach",
-                        }.get(status, f"Spotykach refused transfer mode ({status})"))
+                        raise refusal(status)
                     return status
     finally:
         if reader is not None:
             reader.kill()
             reader.wait(timeout=5)
 
+    if find_serial_port():
+        return 0
+    raise TransferTimeout("Spotykach didn't answer the transfer-mode request")
+
+
+def refusal(status):
+    """The DeviceError for a non-zero SysEx reply."""
+    return DeviceError(status, message={
+        1: "Spotykach is busy (loading, saving or recording)",
+        2: "no SD card in Spotykach",
+    }.get(status, f"Spotykach refused transfer mode ({status})"))
+
+
+NO_MIDI_PORT = "no Spotykach USB MIDI port — connect it through the rear USB-C port"
+
+
+def enter_transfer_mode_windows(open_session=None, waits=ENTER_REPLY_WAITS):
+    """The Windows switch: SysEx through winmm, sent twice at most.
+
+    Returns 0 once the device said OK, or once its MIDI port went away: the
+    device switched and only its reply was lost. The MIDI ports are closed
+    as soon as either happens (see sk_usb_windows.MidiSession).
+    ``open_session`` stands in for MidiSession in the tests.
+    """
+    if open_session is None:
+        def open_session():
+            return _windows().MidiSession("spotykach")
+    try:
+        session = open_session()
+    except LookupError:
+        raise DeviceNotFound(NO_MIDI_PORT) from None
+    except OSError as error:
+        if getattr(error, "in_use", False):
+            raise DeviceNotFound(
+                "another program has the Spotykach's MIDI port open: close MIDI "
+                "apps (a DAW, a WAV Builder tab) and send again") from None
+        raise DeviceNotFound(str(error)) from None
+    try:
+        for wait in waits:
+            session.send(SYSEX_ENTER)
+            buffer = b""
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline:
+                buffer += session.read(0.1)
+                status = parse_sysex_reply(buffer)
+                if status is not None:
+                    session.close()
+                    if status != 0:
+                        raise refusal(status)
+                    return 0
+                if not session.present():
+                    return 0
+    finally:
+        session.close()
     if find_serial_port():
         return 0
     raise TransferTimeout("Spotykach didn't answer the transfer-mode request")
@@ -360,6 +440,47 @@ class SerialPort:
             self.fd = -1
 
 
+class WindowsSerialPort:
+    """sk_usb_windows.WinSerial with this module's errors.
+
+    A device that left transfer mode makes ReadFile and WriteFile fail with
+    one of a handful of Windows errors; those become :class:`TransferDropped`,
+    as EIO does on Linux.
+    """
+
+    def __init__(self, path):
+        self.path = str(path)
+        self._port = _windows().WinSerial(self.path, write_stall=WRITE_STALL)
+
+    def write(self, data):
+        try:
+            self._port.write(data)
+        except TimeoutError:
+            raise TransferTimeout("spotykach stopped taking bytes") from None
+        except OSError as exc:
+            if getattr(exc, "dropped", False):
+                raise _dropped(exc) from exc
+            raise
+
+    def read(self, seconds):
+        try:
+            return self._port.read(seconds)
+        except OSError as exc:
+            if getattr(exc, "dropped", False):
+                raise _dropped(exc) from exc
+            raise
+
+    def close(self):
+        self._port.close()
+
+
+def open_serial(path):
+    """The serial port at ``path`` (``/dev/ttyACM0``, ``COM5``)."""
+    if os.name == "nt":
+        return WindowsSerialPort(path)
+    return SerialPort(path)
+
+
 # --- protocol -------------------------------------------------------------
 
 
@@ -429,7 +550,7 @@ class SkLink:
     """One open connection to a device in transfer mode."""
 
     def __init__(self, port, timeout=REQUEST_TIMEOUT):
-        self.port = port if isinstance(port, SerialPort) else SerialPort(port)
+        self.port = open_serial(port) if isinstance(port, (str, os.PathLike)) else port
         self.timeout = timeout
         self.seq = 0
         self.buffer = b""
@@ -658,7 +779,8 @@ def check_uploadable(data, info):
 
 __all__ = [
     "CMD", "DeviceError", "DeviceInfo", "DeviceNotFound", "SerialPort", "SkLink",
-    "SlotInfo", "TransferDropped", "TransferTimeout", "build_frame", "check_uploadable",
-    "enter_transfer_mode", "find_midi_port", "find_serial_port", "inspect_wav",
-    "parse_frames", "parse_sysex_reply",
+    "SlotInfo", "TransferDropped", "TransferTimeout", "WindowsSerialPort",
+    "build_frame", "check_uploadable", "enter_transfer_mode",
+    "enter_transfer_mode_windows", "find_midi_port", "find_serial_port",
+    "inspect_wav", "open_serial", "parse_frames", "parse_sysex_reply",
 ]

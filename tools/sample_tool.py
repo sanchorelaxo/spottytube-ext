@@ -1129,13 +1129,13 @@ def status_report(card=None, search_roots=None):
 def not_ready_hint(report, roots=None):
     """The panel's not-ready line when the card needs the user, else None.
 
-    Several cards with SK/ and none chosen: on every system, since writing to
-    the wrong one is worse than asking; the panel lists them below the line.
-    Without USB transfer (Windows for now) the panel's default "connect usb or
-    insert the card" points half at a dead end, so this names the card fix. The
-    scan lists removable drives only there, so a drive without SK/ is worth
-    naming: a freshly formatted card has none until the Spotykach saves to it,
-    and the panel offers to create it.
+    Several cards with SK/ and none chosen: writing to the wrong one is worse
+    than asking, and the panel lists them below the line. A drive without SK/
+    that can take one is named, since a freshly formatted card has none until
+    the Spotykach saves to it, and the panel offers to create it. Linux lists
+    every FAT mount, /boot/efi included, so only Windows, which lists
+    removable drives only, calls a locked drive a locked card (as
+    cards.listing does).
     """
     if report["ready"]:
         return None
@@ -1143,8 +1143,6 @@ def not_ready_hint(report, roots=None):
     if card.get("several"):
         return (f"{len(card['several'])} Spotykach cards are in: choose the "
                 "one to use below")
-    if sk_install.sk_usb.SUPPORTED:
-        return None
     if card["present"]:
         return f"the card in {card['root']} is read-only: check its lock switch"
     roots = list(_mounted_fat_roots() if roots is None else roots)
@@ -1154,8 +1152,11 @@ def not_ready_hint(report, roots=None):
         if volumes.space(root)[1]:
             return (f"{root} has no SK folder: if it is the Spotykach's card, "
                     "choose \"Set up as Spotykach card\" below")
-    if roots:
+    if roots and os.name == "nt":
         return f"the card in {roots[0]} is read-only: check its lock switch"
+    if sk_install.sk_usb.SUPPORTED:
+        return ("no Spotykach found: connect it over USB (rear USB-C port), or "
+                "put its SD card in a card reader")
     return "no card found: put the Spotykach's SD card in a card reader"
 
 

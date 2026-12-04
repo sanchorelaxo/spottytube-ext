@@ -272,7 +272,8 @@ SCHEMA = [
         "key": "usb_port", "section": "bridge", "scope": "bridge",
         "label": "USB serial port", "control": "text", "default": "",
         "help": "Force the serial port used for USB transfers (for example "
-                "/dev/ttyACM1). Empty auto-detects the Spotykach. Applied "
+                "/dev/ttyACM1, or COM5 on Windows). Empty auto-detects the "
+                "Spotykach. Applied "
                 "to the next save without restarting the bridge.",
     },
     {

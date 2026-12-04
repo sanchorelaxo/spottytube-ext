@@ -102,7 +102,8 @@ The Flatpak build shares the network namespace, so it reaches
 
 ## Windows
 
-The SD card route works on Windows 10 and 11; USB transfer is not there yet.
+Windows 10 and 11 send samples over USB, like Linux, or to the SD card in a
+card reader.
 Step by step: the Windows section of [INSTALL](INSTALL).
 
     install-windows.cmd                  programs, autostart at logon, start, browser steps
@@ -140,9 +141,12 @@ the command-line tool at one by hand.
 
 What differs from Linux:
 
-- USB transfer: `/status` reports it as not available, and `auto` uses the card.
-  When nothing can take a sample, `/status` carries a `hint` naming the card
-  fix, which the panel shows instead of "connect usb".
+- USB transfer needs no driver and no udev rule: Windows moves the
+  Spotykach from its USB-MIDI driver to its built-in serial driver (`usbser`)
+  when it switches. `tools/sk_usb_windows.py` sends the SysEx through winmm,
+  finds the COM port in the registry and opens it through ctypes. Close other
+  programs that hold the Spotykach's MIDI or serial port (a DAW, a WAV Builder
+  tab); the error names that case.
 - Beat slicing: the `aubio` command comes with aubio's Python package, and PyPI
   has only its source for Windows, which needs a C compiler; winget has no
   aubio. The Windows build on aubio.org (0.4.6, 2017) carries the C tools,
@@ -157,14 +161,16 @@ What differs from Linux:
 
 ## USB (preferred transport)
 
-Needs firmware 1.4.0 or newer (`spotykach` skill, `references/firmware.md`) and
-a udev rule so the CDC port is usable without root:
+Needs firmware 1.4.0 or newer (`spotykach` skill, `references/firmware.md`),
+connected through the rear USB-C port. On Windows nothing else is needed. On
+Linux, a udev rule makes the CDC port usable without root:
 
     # /etc/udev/rules.d/99-spotykach-cdc.rules
     SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", MODE="0666"
 
 The tool nudges the unit into transfer mode with a SysEx message, opens the
-`/dev/ttyACM*` node that appears, and writes the slot. Transfer mode times out
+serial port that appears (`/dev/ttyACM*`, or a COM port on Windows), and
+writes the slot. Transfer mode times out
 on its own within a minute; the tool re-enters it whenever a node is gone.
 
 ## Using the widget
@@ -358,7 +364,7 @@ means "use the built-in default".
   path that does not exist is refused. Suggested: point it at a working copy
   only while iterating on the tool.
 - `usb_port` (`""`) — forces the serial port used for USB transfers, for
-  example `/dev/ttyACM1`; empty auto-detects the Spotykach. Applied to the next
+  example `/dev/ttyACM1` or `COM5`; empty auto-detects the Spotykach. Applied to the next
   save without restarting the bridge. Suggested: set it when a second CDC
   device makes auto-detection pick the wrong node.
 - `cache_dir` (`""`) — where downloads and cut segments are cached; empty uses
@@ -579,7 +585,7 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 427 python tests
+    python3 -m unittest discover -s tests -t . -v       # 448 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
                 tests/test_widget_wiring.mjs            # 93 widget tests
@@ -588,7 +594,7 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 never runs, so the suite reads your real settings file instead of the pinned
 temp path. Test modules import as `tests.test_x` on purpose.
 
-On Windows the command is `python`, not `python3`, and 30 tests skip
+On Windows the command is `python`, not `python3`, and 31 tests skip
 themselves: the bash installer tests, the `chmod 000` tests (Windows cannot
 lock a folder that way), the pty test and a few Linux-only checks. `.github/workflows/tests.yml` runs
 both suites on Ubuntu and on Windows for every push and pull request.
@@ -652,7 +658,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   scan that walked nothing fails instead of passing forever, plus a tree
   walk that fails on `package.json`, `node_modules/` or a `jsdom` reference
   so the node harness stays plain `node --test`.
-- `tests/test_sample_tool.py` — 136 tests: time parsing, generic source ids,
+- `tests/test_sample_tool.py` — 138 tests: time parsing, generic source ids,
   transport choice, and placement on the tape chain against a real directory
   tree (bump cascades across tapes, append finds the first free slot, only a
   full Y/6 archives to the card root, read-back check, partial tapes), plus
@@ -665,6 +671,14 @@ both suites on Ubuntu and on Windows for every push and pull request.
   for a sample with no pulse, one case per policy for a machine with no aubio
   at all, and a real hard cut that leaves the delivered sample 0.75 s of a 1 s
   input.
+- `tests/test_sk_usb_windows.py` — 19 tests: the Windows USB transport with
+  no Spotykach plugged in. The switch runs against a fake MIDI session: an ok
+  reply closes the MIDI port at once, a port that disappears counts as
+  switched (the reply is sometimes lost), no answer sends once more and then
+  times out, and a port held by another program says so. The COM port comes
+  from a made-up registry (only ports present now, lowest first), and Windows
+  error codes for a device that left map to a dropped transfer. On Windows a
+  few read-only calls run against the real registry and winmm.
 - `tests/test_install_browsers.py` — 20 tests: browser detection and filtering
   run under a throwaway PATH of stub executables, so no browser on the machine
   leaks into a result and no root is needed. Covers native, snap and Flatpak
@@ -763,7 +777,8 @@ if the source is audible there, the fault is the cut filters. This is how the
     tools/sample_tool.py           URL + range -> a slot on the instrument
     tools/beat_slice.py            aubio beat detection + ffmpeg beat re-slice (stdlib only)
     tools/settings.py              settings schema + store, read by bridge and tool
-    tools/sk_usb.py                USB transport (raw termios + amidi, stdlib, Linux only)
+    tools/sk_usb.py                USB transport (raw termios + amidi on Linux, stdlib)
+    tools/sk_usb_windows.py        Windows: COM port from the registry, ctypes serial, winmm SysEx
     tools/sk_install.py            transport contract + tape-chain placement
     tools/volumes.py               FAT volume scan + free space (/proc/mounts, Windows drive letters)
     tools/cards.py                 which card a sample goes to; the panel's card list

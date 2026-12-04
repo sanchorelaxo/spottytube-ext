@@ -187,8 +187,8 @@ like.
 Windows
 -------
 
-Windows 10 and 11 write samples to the Spotykach's SD card in a card reader.
-USB transfer is not there yet.
+Windows 10 and 11 send samples to the Spotykach over USB, or to its SD card
+in a card reader.
 
 1. Get the project folder. Open
    https://github.com/sanchorelaxo/spottytube-ext/releases/latest and, under
@@ -225,7 +225,15 @@ USB transfer is not there yet.
    The installer ends with "health: bridge answering" and the steps to load
    the extension. Press a key to close its window.
 
-3. Prepare the card. Take the SD card out of the Spotykach and put it in a
+3. Connect the Spotykach, over USB or with its card.
+
+   Over USB: plug a cable into the USB-C port on the back of the Spotykach
+   (it needs firmware 1.4.0 or newer). There is no driver to install. Close
+   programs that use the Spotykach as a MIDI device, such as a DAW or a WAV
+   Builder tab, before you send a sample; the panel says so if one is in the
+   way. The Spotykach goes back to normal when the sample is in.
+
+   With the card: take the SD card out of the Spotykach and put it in a
    card reader. The bridge looks for a removable drive with a folder named SK
    at the top. A card the Spotykach has saved to already has one. A freshly
    formatted card has none yet: once the extension is loaded, the panel lists
