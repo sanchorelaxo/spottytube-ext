@@ -74,12 +74,14 @@ class InstallDepsCase(unittest.TestCase):
         return subprocess.run([BASH, str(INSTALL), "--no-service"],
                               env=env, capture_output=True, text=True)
 
+    @unittest.skipIf(os.name == "nt", "install.sh is the Linux installer")
     def test_aubio_present_is_reported_with_its_path(self):
         result = self.run_install(with_aubio=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("aubio", result.stdout)
         self.assertNotIn("warning: aubio not found", result.stderr)
 
+    @unittest.skipIf(os.name == "nt", "install.sh is the Linux installer")
     def test_a_missing_aubio_warns_and_gives_the_apt_line(self):
         result = self.run_install(with_aubio=False)
         self.assertEqual(result.returncode, 0, result.stderr)

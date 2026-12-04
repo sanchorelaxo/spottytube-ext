@@ -11,6 +11,7 @@ tools follow; aubio is an optional external binary, resolved like
 """
 
 import math
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -28,10 +29,16 @@ MIN_SPAN_SECONDS = 0.5
 NO_BPM_MESSAGE = "No BPM found, cannot reslice"
 
 # The message for a missing aubio. It names the package, because the fix is an
-# install, not a setting.
-AUBIO_MISSING_MESSAGE = (
-    "aubio is not installed; install aubio-tools "
-    "(sudo apt install aubio-tools) to slice to the beat")
+# install, not a setting. Windows has no aubio package to point at (PyPI has
+# no Windows wheel), so there the fix that works is the setting.
+if os.name == "nt":
+    AUBIO_MISSING_MESSAGE = (
+        "aubio is not installed and has no Windows installer yet; turn off "
+        "\"Slice to auto-detected BPM\" to skip beat slicing")
+else:
+    AUBIO_MISSING_MESSAGE = (
+        "aubio is not installed; install aubio-tools "
+        "(sudo apt install aubio-tools) to slice to the beat")
 
 
 class AubioMissing(RuntimeError):
@@ -89,7 +96,7 @@ def detect_beats(path, binary=None):
         raise AubioMissing(AUBIO_MISSING_MESSAGE)
     proc = subprocess.run(
         [binary, "beat", "-T", "seconds", str(path)],
-        capture_output=True, text=True)
+        capture_output=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise RuntimeError(f"aubio failed: {proc.stderr.strip()}")
     return parse_beats(proc.stdout)

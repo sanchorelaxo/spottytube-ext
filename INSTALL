@@ -1,8 +1,23 @@
 SpottyTube - install guide
 ==========================
 
+SpottyTube is two pieces that work together:
+
+  - the extension: the small panel on a video page in your browser
+  - the bridge: a small program that runs on your own computer
+
+A browser can't start programs or write to an SD card, so the panel sends the
+video address and your start and end times to the bridge. The bridge downloads
+the audio with yt-dlp, cuts and converts it with ffmpeg, and puts it on a
+Spotykach tape. The panel only works while the bridge is running.
+
+Installing therefore takes three steps: install the programs the bridge uses,
+start the bridge, and load the extension into your browser.
+
 This walks through a first install on Linux. It assumes you can open a terminal
 and paste a command. Nothing here needs root.
+
+On Windows, skip to "Windows" near the end.
 
 You need:
 
@@ -163,6 +178,87 @@ That stops and deletes the service and the command link. The extension stays in
 your browser until you remove it yourself at chrome://extensions or
 brave://extensions. The project folder is untouched; delete it whenever you
 like.
+
+Windows
+-------
+
+Windows 10 and 11 write samples to the Spotykach's SD card in a card reader.
+USB transfer and an installer are not there yet, so you start the bridge
+yourself and keep its window open while you sample.
+
+1. Install the three programs. Open Terminal (Win+X, then Terminal) and paste
+   one line at a time:
+
+     winget install Python.Python.3.13
+     winget install Gyan.FFmpeg
+     winget install yt-dlp.yt-dlp
+
+   Close the terminal afterwards. A new one is needed to find them.
+
+2. Get the project folder. Open
+   https://github.com/sanchorelaxo/spottytube-ext/releases/latest and, under
+   Assets, click "Source code (zip)". Right-click the ZIP and choose
+   Extract All.
+
+   The project folder is the one that holds the folders bridge, extension and
+   tools. Extract All often adds an extra level (spottytube-ext-0.1.6 inside
+   spottytube-ext-0.1.6), so open folders until you see those three.
+
+   Move the project folder somewhere it can stay, such as Documents, and
+   rename it to spottytube-ext. The browser loads the extension from this
+   folder, so the extension stops working if the folder moves or is deleted.
+
+   If you use git, clone it instead:
+
+     git clone https://github.com/sanchorelaxo/spottytube-ext.git
+
+3. Start the bridge. In File Explorer, open the project folder, right-click an
+   empty spot and choose "Open in Terminal". On Windows 10, hold Shift while
+   you right-click and choose "Open PowerShell window here". Then type:
+
+     python bridge\spottytube_bridge.py
+
+   It prints "spottytube-bridge 0.2.0 on http://127.0.0.1:8765". Leave this
+   window open. Ctrl+C stops the bridge.
+
+   "can't open file" means the terminal is in another folder. The path before
+   the > must be the project folder, the one that holds bridge.
+
+4. Prepare the card. Take the SD card out of the Spotykach and put it in a
+   card reader. The bridge looks for a removable drive with a folder named SK
+   at the top. A card the Spotykach has saved to already has one. On a
+   freshly formatted card, create an empty folder named SK yourself.
+
+   When you are done sampling, put the card back in before you power the
+   Spotykach on: it only reads the card at power-up.
+
+5. Load the extension. In Chrome, type chrome://extensions in the address bar
+   and press Enter (in Brave: brave://extensions). Turn on "Developer mode" at
+   the top right, click "Load unpacked" and choose the folder named extension
+   inside the project folder.
+
+6. Check that it works. Open any video page. A small SpottyTube panel appears
+   at the bottom right:
+
+     green dot   the bridge is running and sees the card
+     red dot     the bridge is not running, or no card with an SK folder
+
+   The dot updates within 20 seconds. If the panel does not appear, reload
+   the page once.
+
+To update later, stop the bridge with Ctrl+C, download the new release and
+copy the contents of its project folder over yours. Start the bridge again the
+same way, then open the extensions page and press the reload arrow on the
+SpottyTube card.
+
+Things that work differently on Windows:
+
+  - aubio has no Windows installer, so beat slicing can't run. Every sample
+    goes through uncut, with a warning in the panel. Turn off "Slice to
+    auto-detected BPM" in the settings to drop the warning.
+  - The panel's restart button can't restart a bridge in a terminal. Press
+    Ctrl+C in its window and run the python line again.
+  - Settings are in %APPDATA%\spottytube\settings.json.
 
 Where things live
 -----------------

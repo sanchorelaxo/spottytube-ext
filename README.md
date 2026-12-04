@@ -73,6 +73,31 @@ The Flatpak build shares the network namespace, so it reaches
     ./install.sh --port 8766     different port (also edit manifest.json
                                  host_permissions and extension/background.js BASE)
 
+## Windows
+
+The SD card route works on Windows 10 and 11. USB transfer, an installer and
+autostart are not there yet, so the bridge runs in a terminal you keep open.
+Step by step: the Windows section of [INSTALL](INSTALL).
+
+    winget install Python.Python.3.13
+    winget install Gyan.FFmpeg
+    winget install yt-dlp.yt-dlp
+    python bridge\spottytube_bridge.py      from this folder, in a new terminal
+
+Load the extension the same way as on Linux. The card is found on any
+removable FAT32 or exFAT drive that holds an `SK` folder; `--card E:\` points
+the command-line tool at one by hand.
+
+What differs from Linux:
+
+- USB transfer: `/status` reports it as not available, and `auto` uses the card.
+- Beat slicing: aubio has no Windows installer (PyPI has no Windows wheel), so
+  each sample goes through uncut with a warning. Turn off "Slice to
+  auto-detected BPM" to drop the warning.
+- The panel's restart button answers 409, because there is no service to bring
+  the bridge back. Stop it with Ctrl+C and start it again.
+- Settings live in `%APPDATA%\spottytube\settings.json`.
+
 ## USB (preferred transport)
 
 Needs firmware 1.4.0 or newer (`spotykach` skill, `references/firmware.md`) and
@@ -469,7 +494,7 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 323 python tests
+    python3 -m unittest discover -s tests -t . -v       # 339 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
                 tests/test_widget_wiring.mjs            # 82 widget tests
@@ -478,7 +503,12 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 never runs, so the suite reads your real settings file instead of the pinned
 temp path. Test modules import as `tests.test_x` on purpose.
 
-- `tests/test_audio_chain.py` — 61 tests: the pure `-af` filter builder
+On Windows the command is `python`, not `python3`, and 26 tests skip
+themselves: the bash installer tests, the `chmod 000` tests (Windows cannot
+lock a folder that way) and the pty test. `.github/workflows/tests.yml` runs
+both suites on Ubuntu and on Windows for every push and pull request.
+
+- `tests/test_audio_chain.py` — 66 tests: the pure `-af` filter builder
   (`tools/audio_chain.py`) with no ffmpeg in sight, so a change to the chain
   order (highpass, lowpass, dc-shift, denoise, trim, fades, loudnorm,
   resample) or to a flag fails here instead of only showing up as a quietly
@@ -488,7 +518,9 @@ temp path. Test modules import as `tests.test_x` on purpose.
   true-peak limiter staying out of the cut chain, and the de-click anchors
   following the filter graph's clock origin (a taper left on a 0-based clock
   under an accurate seek zeroes the whole cut). The real-ffmpeg behaviour of
-  these filters lives in `tests/test_sample_tool.py`.
+  these filters lives in `tests/test_sample_tool.py`. One exception runs
+  ffmpeg here: a model path with a drive colon, spaces, commas, brackets, a
+  semicolon and a quote has to reach `arnndn` intact.
 - `tests/test_beat_slice.py` — 13 tests: the beat-slicing seam
   (`tools/beat_slice.py`). The parser and the bounds arithmetic are pure, so
   a stdout line read whole (never whitespace-split, or the `bpm: 120` line
@@ -508,7 +540,7 @@ temp path. Test modules import as `tests.test_x` on purpose.
   file under `tools/rnnoise_models/`, the picker offers the empty default
   first and every voice after it, a blank value stays blank, and a value that
   is not a bundled name is passed through untouched rather than rewritten.
-- `tests/test_bridge.py` — 45 tests, real HTTP against `tests/stub_tool.py`, so
+- `tests/test_bridge.py` — 47 tests, real HTTP against `tests/stub_tool.py`, so
   nothing downloads or touches a card.
 - `tests/test_settings.py` — 48 tests: every schema field carries hover help
   and its constraints, a missing/corrupt/partial file degrades to defaults per
@@ -524,7 +556,7 @@ temp path. Test modules import as `tests.test_x` on purpose.
   scan that walked nothing fails instead of passing forever, plus a tree
   walk that fails on `package.json`, `node_modules/` or a `jsdom` reference
   so the node harness stays plain `node --test`.
-- `tests/test_sample_tool.py` — 121 tests: time parsing, generic source ids,
+- `tests/test_sample_tool.py` — 123 tests: time parsing, generic source ids,
   transport choice, and placement on the tape chain against a real directory
   tree (bump cascades across tapes, append finds the first free slot, only a
   full Y/6 archives to the card root, read-back check, partial tapes), plus
@@ -548,6 +580,10 @@ temp path. Test modules import as `tests.test_x` on purpose.
   its path and a missing one warns with the apt line instead of leaving the
   first build to explain an uncut sample. A third reads the README and INSTALL
   and fails if either stops naming the package and its apt line.
+- `tests/test_volumes.py` — 7 tests: the card scan's mount-table parser on a
+  fake `/proc/mounts`, the free-space and read-only check, and on Windows the
+  drive-letter probe against the real system (the 2 Windows tests skip
+  elsewhere).
 - `tests/test_wav_builder.py` — 6 tests: the vendored module still has the API
   this project calls, its tape set and sample format agree with the rest of the
   pipeline, exactly one copy exists in the repo, and a real ffmpeg cut converts
@@ -609,8 +645,9 @@ if the source is audible there, the fault is the cut filters. This is how the
     tools/sample_tool.py           URL + range -> a slot on the instrument
     tools/beat_slice.py            aubio beat detection + ffmpeg beat re-slice (stdlib only)
     tools/settings.py              settings schema + store, read by bridge and tool
-    tools/sk_usb.py                USB transport (raw termios + amidi, stdlib)
+    tools/sk_usb.py                USB transport (raw termios + amidi, stdlib, Linux only)
     tools/sk_install.py            transport contract + tape-chain placement
+    tools/volumes.py               FAT volume scan + free space (/proc/mounts, Windows drive letters)
     tools/wav_builder.py           vendored float32 writer (Spotykach skill repo)
     extension/manifest.json        MV3 content script
     extension/background.js        all fetches to the bridge happen here
@@ -618,6 +655,8 @@ if the source is audible there, the fault is the cut filters. This is how the
     extension/selection.js         start/end state machine + countdown (tested in node)
     extension/speed.js             playback-rate model (tested in node)
     tests/                         bridge, tool, settings and widget tests
+    tests/fakebin.py               fake executables that also run on Windows
+    .github/workflows/tests.yml    both suites on Ubuntu and Windows
 
 ## Licence
 

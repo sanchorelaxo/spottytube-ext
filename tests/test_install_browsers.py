@@ -32,6 +32,7 @@ INSTALL_CHROME = ROOT / "install-chrome.sh"
 BASH = shutil.which("bash") or "/bin/bash"
 
 
+@unittest.skipIf(os.name == "nt", "install.sh is the Linux installer")
 class BrowserCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

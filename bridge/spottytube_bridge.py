@@ -58,6 +58,7 @@ DEFAULT_TOOL = PROJECT_ROOT / "tools" / "sample_tool.py"
 # the widget; wav_builder writes SK/config.txt for the device-scope keys.
 sys.path.insert(0, str(PROJECT_ROOT / "tools"))
 import settings as app_settings  # noqa: E402
+import volumes  # noqa: E402
 import wav_builder as wav_builder_lib  # noqa: E402
 
 # Mirrors sample_tool.MAX_LOOP_SECONDS. Checked here so an impossible range
@@ -107,27 +108,31 @@ def parse_time(value):
     return float(hours * 3600 + minutes * 60 + seconds)
 
 
-def visible_card(mounts_path="/proc/mounts"):
-    """First mounted vfat/exfat mount point that holds an SK/ folder.
+def visible_card(mounts_path=None):
+    """First mounted vfat/exfat volume that holds an SK/ folder.
 
-    Every probe is guarded: a system vfat mount such as /recovery can be
-    unreadable, and one PermissionError must not kill the scan (or the daemon).
+    ``mounts_path`` stands in for /proc/mounts (tests). Every probe is
+    guarded: a system vfat mount such as /recovery can be unreadable, and one
+    PermissionError must not kill the scan (or the daemon).
     """
-    try:
-        lines = Path(mounts_path).read_text().splitlines()
-    except OSError:
-        return None
-    for line in lines:
-        fields = line.split()
-        if len(fields) < 3 or fields[2] not in ("vfat", "exfat", "msdos", "fat"):
-            continue
-        root = Path(fields[1].replace("\\040", " "))
+    for root in volumes.fat_roots(mounts_path):
         try:
             if (root / "SK").is_dir():
                 return str(root)
         except OSError:
             continue
     return None
+
+
+def run_tool(argv, timeout):
+    """Run the sampling tool, its output captured as text.
+
+    PYTHONUTF8 makes the child write UTF-8 into the pipe. Without it a Windows
+    child writes the ANSI code page and fails on a title in another script.
+    """
+    return subprocess.run(argv, capture_output=True, encoding="utf-8",
+                          errors="replace", timeout=timeout,
+                          env=dict(os.environ, PYTHONUTF8="1"))
 
 
 def extract_json(stdout):
@@ -201,8 +206,7 @@ class JobStore:
             job_id, argv = self._queue.get()
             self._update(job_id, status="running", started=time.time())
             try:
-                proc = subprocess.run(argv, capture_output=True, text=True,
-                                      timeout=self.timeout)
+                proc = run_tool(argv, timeout=self.timeout)
                 stdout, stderr, code = proc.stdout, proc.stderr, proc.returncode
             except subprocess.TimeoutExpired:
                 stdout, stderr, code = "", (
@@ -404,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
             argv = [self.bridge.store.python, str(self.bridge.store.tool),
                     "--status", "--json"]
             try:
-                proc = subprocess.run(argv, capture_output=True, text=True, timeout=25)
+                proc = run_tool(argv, timeout=25)
                 report = extract_json(proc.stdout) or {}
                 self._send(200, {
                     "ok": True,
@@ -423,7 +427,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/card":
             argv = [self.bridge.store.python, str(self.bridge.store.tool), "--check-card"]
             try:
-                proc = subprocess.run(argv, capture_output=True, text=True, timeout=25)
+                proc = run_tool(argv, timeout=25)
                 text = (proc.stdout + proc.stderr).strip()
                 self._send(200, {"ok": proc.returncode == 0, "text": text,
                                  "card": visible_card()})
@@ -602,6 +606,11 @@ class BridgeServer(ThreadingHTTPServer):
     """ThreadingHTTPServer carrying the token and the job store."""
 
     daemon_threads = True
+    # On Windows SO_REUSEADDR lets a second bridge bind a port that is already
+    # listening, and the two then split the requests. Without it a second start
+    # fails with "address in use", as it does on Linux; a restart can still
+    # rebind at once, because Windows has no TIME_WAIT hold on a listening port.
+    allow_reuse_address = os.name != "nt"
     token: str
     store: JobStore
 
@@ -629,7 +638,13 @@ def main(argv=None):
                         help="require X-Spottytube-Token on every request")
     args = parser.parse_args(argv)
 
-    server = make_server(args.host, args.port, args.tool, args.token)
+    try:
+        server = make_server(args.host, args.port, args.tool, args.token)
+    except OSError as error:
+        print(f"spottytube-bridge: can't listen on {args.host}:{args.port} "
+              f"({error.strerror}); is another bridge already running?",
+              file=sys.stderr)
+        return 1
     host, port = server.server_address[:2]
     tool = Path(args.tool)
     print(f"spottytube-bridge {VERSION} on http://{host}:{port}", file=sys.stderr)

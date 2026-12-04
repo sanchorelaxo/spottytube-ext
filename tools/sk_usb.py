@@ -21,6 +21,10 @@ check, so a failed upload keeps the previous sample.
 
 No third-party modules: the serial port is a raw termios file and MIDI is
 driven through alsa-utils' ``amidi``, which every ALSA install ships.
+
+Linux only for now. On other systems the module still imports, so the SD card
+route works, and every way into the device raises :class:`DeviceNotFound` with
+:data:`UNSUPPORTED`.
 """
 
 from __future__ import annotations
@@ -33,11 +37,21 @@ import shutil
 import select
 import struct
 import subprocess
-import termios
+import sys
 import time
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
+
+try:
+    import termios
+except ImportError:          # Windows has no termios
+    termios = None
+
+#: The port finder reads /sys and the mode switch needs amidi: both Linux.
+SUPPORTED = sys.platform.startswith("linux")
+UNSUPPORTED = ("USB transfer only works on Linux for now; put the Spotykach's "
+               "SD card in this computer instead")
 
 USB_VENDOR_ID = 0x0483
 USB_PRODUCT_ID = 0x5740
@@ -225,6 +239,8 @@ def enter_transfer_mode(midi_port=None, timeout=4.0):
     Returns the reply status (0 = ok). Raises DeviceNotFound when there is no
     MIDI port to talk to, DeviceError when the device refuses.
     """
+    if not SUPPORTED:
+        raise DeviceNotFound(UNSUPPORTED)
     amidi = shutil.which("amidi")
     if amidi is None:
         raise DeviceNotFound("alsa-utils is missing (needs amidi)")
@@ -283,7 +299,11 @@ def _read_available(process, seconds):
 class SerialPort:
     """A raw termios serial port; CDC ACM ignores the baud rate."""
 
-    def __init__(self, path, baud=termios.B115200):
+    def __init__(self, path, baud=None):
+        if termios is None:
+            raise DeviceNotFound(UNSUPPORTED)
+        if baud is None:
+            baud = termios.B115200
         self.path = str(path)
         self.fd = os.open(self.path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         try:

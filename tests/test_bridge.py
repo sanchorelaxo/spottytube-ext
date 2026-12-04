@@ -4,7 +4,9 @@
 Run: python3 -m unittest discover -s tests -v
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import threading
@@ -13,6 +15,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 BRIDGE_PATH = HERE.parent / "bridge" / "spottytube_bridge.py"
@@ -189,7 +192,7 @@ class TestSettingsPayload(ServerCase):
             _, reply, _ = self.request("/settings", method="POST", body=values)
         written = reply["card_config"]["written"]
         self.assertTrue(written, msg=reply)
-        self.assertTrue(written.endswith("SK/config.txt"), msg=written)
+        self.assertEqual(Path(written).parts[-2:], ("SK", "config.txt"), msg=written)
 
 
 class TestParsing(unittest.TestCase):
@@ -212,6 +215,7 @@ class TestParsing(unittest.TestCase):
 class TestCardScan(unittest.TestCase):
     """The scan walks real system vfat mounts; one bad probe must not kill it."""
 
+    @unittest.skipIf(os.name == "nt", "chmod 000 does not lock a folder on Windows")
     def test_unreadable_mount_is_skipped(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -242,6 +246,20 @@ class TestHealth(ServerCase):
         self.assertTrue(body["ok"])
         self.assertTrue(body["tool_present"])
         self.assertEqual(body["version"], bridge.VERSION)
+
+    def test_second_bridge_cannot_take_the_port(self):
+        # Windows' SO_REUSEADDR would let it bind and split the requests.
+        with self.assertRaises(OSError):
+            bridge.make_server("127.0.0.1", self.port, STUB).server_close()
+
+    def test_main_reports_a_taken_port(self):
+        err = io.StringIO()
+        bound = AssertionError("a second bridge bound the port")
+        with contextlib.redirect_stderr(err), mock.patch.object(
+                bridge.BridgeServer, "serve_forever", side_effect=bound):
+            code = bridge.main(["--host", "127.0.0.1", "--port", str(self.port)])
+        self.assertEqual(code, 1)
+        self.assertIn("another bridge already running", err.getvalue())
 
     def test_card_endpoint(self):
         status, body, _ = self.request("/card")

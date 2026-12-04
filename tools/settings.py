@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Single source of truth for SpottyTube settings.
 
-One JSON file (``~/.config/spottytube/settings.json``, override the location
-with ``SPOTTYTUBE_SETTINGS``) holds every user-adjustable value. The bridge
+One JSON file (``~/.config/spottytube/settings.json``, on Windows
+``%APPDATA%\\spottytube\\settings.json``; override the location with
+``SPOTTYTUBE_SETTINGS``) holds every user-adjustable value. The bridge
 serves the schema over ``GET /settings`` and validates posted values against
 it; the sampling tool reads the same file on every job. Nothing here needs a
 restart: settings apply to the next save, the next countdown tick, the next
@@ -575,7 +576,10 @@ def config_path():
     override = os.environ.get("SPOTTYTUBE_SETTINGS")
     if override:
         return Path(override)
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    base = os.environ.get("XDG_CONFIG_HOME")
+    if not base and os.name == "nt":
+        base = os.environ.get("APPDATA")
+    base = base or str(Path.home() / ".config")
     return Path(base) / "spottytube" / "settings.json"
 
 
@@ -652,7 +656,7 @@ def load(path=None):
     cfg = defaults()
     file_path = Path(path) if path else config_path()
     try:
-        raw = json.loads(file_path.read_text())
+        raw = json.loads(file_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return cfg
     if not isinstance(raw, dict):
@@ -705,7 +709,7 @@ def save(values, path=None):
     handle_fd, tmp = tempfile.mkstemp(dir=str(file_path.parent),
                                       prefix=".settings-", suffix=".tmp")
     try:
-        with os.fdopen(handle_fd, "w") as handle:
+        with os.fdopen(handle_fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
         os.replace(tmp, file_path)
     except BaseException:

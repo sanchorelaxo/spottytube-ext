@@ -11,7 +11,11 @@ WAV from a real run. The real-ffmpeg behaviour of these filters is pinned in
 Run: python3 -m unittest tests.test_audio_chain -v
 """
 
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -434,7 +438,8 @@ class TestNoiseReduction(unittest.TestCase):
         out = ac.cut_filters(cfg(noise_reduction=True, nr_method="arnndn", nr_model="lq"), 5.0)
         path = rnnoise_models.model_path("lq")
         self.assertTrue(path.endswith(".rnnn"), msg=path)
-        self.assertIn(f"arnndn=model={path}", out, msg=f"chain was {out!r}")
+        self.assertIn(f"arnndn=model={ac.filter_path(path)}", out,
+                      msg=f"chain was {out!r}")
 
     def test_the_selected_method_wins_when_a_voice_is_also_set(self):
         # A voice chosen while afftdn is the method is ignored, not emitted.
@@ -448,7 +453,47 @@ class TestNoiseReduction(unittest.TestCase):
         # ffmpeg at run time, not here.
         path = rnnoise_models.model_path("mp")
         out = ac.cut_filters(cfg(noise_reduction=True, nr_method="arnndn", nr_model="mp"), 5.0)
-        self.assertIn(f"arnndn=model={path}", out, msg=f"chain was {out!r}")
+        self.assertIn(f"arnndn=model={ac.filter_path(path)}", out,
+                      msg=f"chain was {out!r}")
+
+
+class TestFilterPath(unittest.TestCase):
+    """A model path has to survive ffmpeg's filtergraph parser.
+
+    A Windows path starts with a drive colon, which the parser reads as the
+    start of the next option, so ``arnndn`` failed on every Windows machine.
+    """
+
+    def test_a_plain_path_passes_through(self):
+        self.assertEqual(ac.filter_path("/x/y.rnnn"), "/x/y.rnnn")
+        self.assertEqual(ac.filter_path("/a b/y.rnnn"), "/a b/y.rnnn")
+
+    def test_a_drive_colon_is_quoted_and_escaped(self):
+        self.assertEqual(ac.filter_path("C:/a b/m.rnnn"), "'C\\:/a b/m.rnnn'")
+
+    def test_a_quote_closes_escapes_and_reopens(self):
+        self.assertEqual(ac.filter_path("/x/it's/m.rnnn"),
+                         "'/x/it'\\\\\\''s/m.rnnn'")
+
+    @unittest.skipUnless(os.name == "nt", "Windows separators")
+    def test_windows_separators_become_forward_slashes(self):
+        self.assertEqual(ac.filter_path("C:\\a\\m.rnnn"), "'C\\:/a/m.rnnn'")
+
+    def test_ffmpeg_reads_the_path_back(self):
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            self.skipTest("ffmpeg is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "sp ace,it's [x];y"
+            folder.mkdir()
+            model = folder / "mp.rnnn"
+            shutil.copy(rnnoise_models.model_path("mp"), model)
+            chain = f"volume=1,arnndn=model={ac.filter_path(model)},volume=1"
+            run = subprocess.run(
+                [ffmpeg, "-hide_banner", "-v", "error", "-f", "lavfi",
+                 "-i", "anoisesrc=d=0.1:r=48000", "-af", chain, "-f", "null", "-"],
+                capture_output=True, encoding="utf-8", errors="replace")
+        self.assertEqual(run.returncode, 0, msg=f"{chain}\n{run.stderr}")
 
 
 class TestFinalLimiter(unittest.TestCase):

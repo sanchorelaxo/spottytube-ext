@@ -60,6 +60,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,6 +71,7 @@ import audio_chain as ac  # noqa: E402
 import beat_slice as bs  # noqa: E402
 import sk_install  # noqa: E402
 import settings as st_settings  # noqa: E402
+import volumes  # noqa: E402
 import wav_builder as wb  # noqa: E402
 
 # Deck ceiling from the manual: 42 s max loop per deck.
@@ -310,6 +312,46 @@ def _version_tuple(text):
     return tuple(int(p) for p in parts) if parts else ()
 
 
+_ENVIRONMENT_KEYS = (
+    ("HKEY_LOCAL_MACHINE",
+     r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+    ("HKEY_CURRENT_USER", "Environment"),
+)
+
+
+def refresh_windows_path(environ=None):
+    """Append PATH folders that installers added after this process started.
+
+    Windows copies PATH into a process when it starts. A terminal opened
+    before ``winget install yt-dlp.yt-dlp``, and every VS Code terminal until
+    VS Code itself restarts, keeps the old copy, so the new program is not
+    found and restarting the bridge in that window does not help. The registry
+    holds the current PATH. Folders already present keep their order.
+    """
+    if os.name != "nt":
+        return
+    import winreg
+
+    environ = os.environ if environ is None else environ
+    current = [p for p in environ.get("PATH", "").split(os.pathsep) if p]
+    known = {os.path.normcase(p.rstrip("\\/")) for p in current}
+    added = []
+    for hive, key in _ENVIRONMENT_KEYS:
+        try:
+            with winreg.OpenKey(getattr(winreg, hive), key) as handle:
+                value, _ = winreg.QueryValueEx(handle, "Path")
+        except OSError:
+            continue
+        for folder in value.split(";"):
+            folder = winreg.ExpandEnvironmentStrings(folder.strip())
+            name = os.path.normcase(folder.rstrip("\\/"))
+            if folder and name not in known:
+                known.add(name)
+                added.append(folder)
+    if added:
+        environ["PATH"] = os.pathsep.join(current + added)
+
+
 def resolve_downloader(candidates=None):
     """Pick the newest working yt-dlp.
 
@@ -322,8 +364,17 @@ def resolve_downloader(candidates=None):
         found = shutil.which("yt-dlp")
         if found:
             candidates.append(Path(found))
-        candidates.append(Path.home() / ".local" / "bin" / "yt-dlp")
-        candidates.append(Path("/usr/local/bin/yt-dlp"))
+        if os.name == "nt":
+            # pip puts yt-dlp.exe in a Scripts folder that is often not on
+            # PATH, the per-user one most of all.
+            for scheme in ("nt_user", "nt"):
+                folder = sysconfig.get_path("scripts", scheme)
+                exe = folder and shutil.which("yt-dlp", path=folder)
+                if exe:
+                    candidates.append(Path(exe))
+        else:
+            candidates.append(Path.home() / ".local" / "bin" / "yt-dlp")
+            candidates.append(Path("/usr/local/bin/yt-dlp"))
 
     best, best_version = None, ()
     for candidate in candidates:
@@ -332,7 +383,8 @@ def resolve_downloader(candidates=None):
             continue
         try:
             out = subprocess.run([str(candidate), "--version"],
-                                 capture_output=True, text=True, timeout=30)
+                                 capture_output=True, encoding="utf-8",
+                                 errors="replace", timeout=30)
         except (OSError, subprocess.SubprocessError):
             continue
         if out.returncode != 0:
@@ -342,6 +394,11 @@ def resolve_downloader(candidates=None):
             best, best_version = candidate, version
 
     if best is None:
+        if os.name == "nt":
+            raise RuntimeError(
+                "no usable yt-dlp found; install it with "
+                "winget install yt-dlp.yt-dlp"
+            )
         raise RuntimeError(
             "no usable yt-dlp found; install one with "
             "pip install -U yt-dlp or drop the binary in ~/.local/bin"
@@ -360,19 +417,8 @@ def node_binary():
 
 
 def _mounted_fat_roots():
-    """Mount points of mounted vfat/exfat filesystems."""
-    roots = []
-    try:
-        lines = Path("/proc/mounts").read_text().splitlines()
-    except OSError:
-        return roots
-    for line in lines:
-        fields = line.split()
-        if len(fields) < 3:
-            continue
-        if fields[2] in ("vfat", "exfat", "msdos", "fat"):
-            roots.append(Path(fields[1].replace("\\040", " ")))
-    return roots
+    """Mount points of mounted vfat/exfat filesystems (drive letters on Windows)."""
+    return volumes.fat_roots()
 
 
 def find_card(roots=None):
@@ -397,7 +443,8 @@ def _unmounted_fat_devices():
     """Block devices holding a vfat/exfat filesystem that nothing has mounted."""
     try:
         out = subprocess.run(["lsblk", "-J", "-o", "NAME,FSTYPE,MOUNTPOINT"],
-                             capture_output=True, text=True, timeout=30)
+                             capture_output=True, encoding="utf-8",
+                             errors="replace", timeout=30)
     except (OSError, subprocess.SubprocessError):
         return []
     if out.returncode != 0:
@@ -428,7 +475,8 @@ def autodetect_card(search_roots=None, try_mount=True):
     mounted_any = False
     for device in _unmounted_fat_devices():
         result = subprocess.run(["udisksctl", "mount", "-b", str(device)],
-                                capture_output=True, text=True)
+                                capture_output=True, encoding="utf-8",
+                                errors="replace")
         if result.returncode == 0:
             mounted_any = True
     return find_card() if mounted_any else None
@@ -457,12 +505,7 @@ def card_status(root):
     """
     root = Path(root)
     sk = root / "SK"
-    try:
-        st = os.statvfs(root)
-        free = st.f_bavail * st.f_frsize
-        writable = not (st.f_flag & os.ST_RDONLY) and os.access(root, os.W_OK)
-    except OSError:
-        free, writable = 0, False
+    free, writable = volumes.space(root)
 
     tapes_present, tapes_missing = [], []
     for letter in sorted(wb.TAPES):
@@ -574,7 +617,8 @@ def ensure_source(url, cache_dir, source=None, download_format=None):
         cmd += ["--js-runtimes", f"node:{node}"]
     cmd.append(str(url))
 
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                            errors="replace")
     downloaded = sorted(cache_dir.glob(f"{sid}.*"))
     downloaded = [p for p in downloaded if p.suffix not in (".part", ".ytdl")]
     if result.returncode != 0 or not downloaded:
@@ -694,7 +738,8 @@ def _probe_dc_offset(src, start, seconds, seek="fast"):
         *_source_seek_args(src, start, seconds, seek),
         "-af", "astats", "-f", "null", "-",
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                            errors="replace")
     if result.returncode != 0:
         raise RuntimeError(
             "dc_shift: the ffmpeg astats probe failed "
@@ -758,7 +803,8 @@ def _probe_loudnorm(src, start, seconds, cfg, loudnorm_i, dc_offset=0.0,
         "-af", f"{chain},{measure}" if chain else measure,
         "-f", "null", "-",
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                            errors="replace")
     if result.returncode != 0:
         raise RuntimeError(
             "loudnorm: the linear measurement pass failed "
@@ -840,7 +886,8 @@ def extract_segment(src, dst, start, seconds, loudnorm=False, loudnorm_i=-16.0,
         "-c:a", wb.PCM_FMT, "-ar", str(wb.SAMPLE_RATE), "-ac", str(wb.CHANNELS),
         str(rough),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                            errors="replace")
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {result.stderr.strip()}")
 
@@ -950,7 +997,8 @@ def retime_segment(src, dst, speed, method="atempo"):
         "-c:a", wb.PCM_FMT, "-ar", str(wb.SAMPLE_RATE), "-ac", str(wb.CHANNELS),
         str(rough),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                            errors="replace")
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {result.stderr.strip()}")
 
@@ -1028,7 +1076,8 @@ def status_report(card=None, search_roots=None):
         report["usb"]["detail"] = (
             "in transfer mode" if port else
             "connected, will switch to transfer mode" if midi else
-            "not connected"
+            "not connected" if sk_install.sk_usb.SUPPORTED else
+            "USB transfer is not available on this system yet"
         )
     except Exception as error:                       # noqa: BLE001 — status never raises
         report["usb"]["detail"] = str(error)
@@ -1341,6 +1390,7 @@ def _check_card(args):
 
 
 def main(argv=None):
+    refresh_windows_path()
     parser = argparse.ArgumentParser(
         prog="sample_tool.py",
         description=(

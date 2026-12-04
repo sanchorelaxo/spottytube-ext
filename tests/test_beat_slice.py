@@ -9,6 +9,7 @@ Run: python3 -m unittest tests.test_beat_slice -v
 """
 
 import importlib.util
+import os
 import shutil
 import sys
 import tempfile
@@ -33,6 +34,7 @@ def _load(name, filename=None):
     return module
 
 
+from tests import fakebin  # noqa: E402
 from tests.test_sample_tool import wav  # noqa: E402  (shared float-WAV fixture)
 
 
@@ -65,10 +67,7 @@ class TestDetectBeats(unittest.TestCase):
         self.src.write_bytes(b"RIFF0000WAVEfmt ")
 
     def _fake(self, body):
-        path = self.root / "fake_aubio"
-        path.write_text(f"#!/usr/bin/env python3\n{body}\n")
-        path.chmod(0o755)
-        return path
+        return fakebin.write(self.root, "fake_aubio", body)
 
     def test_detect_beats_runs_binary_and_parses_stdout(self):
         fake = self._fake("print('0.5\\n1.0\\n1.5\\n2.0')")
@@ -94,7 +93,9 @@ class TestDetectBeats(unittest.TestCase):
                 self.bs.detect_beats(self.src)
         self.assertTrue(issubclass(self.bs.AubioMissing, RuntimeError))
         self.assertIn("aubio", str(ctx.exception))
-        self.assertIn("aubio-tools", str(ctx.exception))
+        self.assertEqual(str(ctx.exception), self.bs.AUBIO_MISSING_MESSAGE)
+        if os.name != "nt":   # Windows has no aubio package to name
+            self.assertIn("aubio-tools", str(ctx.exception))
 
 
 class TestChooseBounds(unittest.TestCase):

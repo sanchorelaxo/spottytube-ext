@@ -84,7 +84,29 @@ cut and spawns no ffmpeg at all. Bolt it onto the re-time pass and it would
 silently do nothing in the common case.
 """
 
+import os
+
 import rnnoise_models
+
+# Characters ffmpeg's filtergraph parser reads as syntax inside an option value.
+_FILTER_SYNTAX = ":'\\,;[]"
+
+
+def filter_path(path):
+    """``path`` written so ffmpeg's filtergraph parser hands it back unchanged.
+
+    A path with none of :data:`_FILTER_SYNTAX` passes through as is, so a Linux
+    path reads the same as before. Any other path, a Windows drive colon above
+    all, is quoted with ``:`` written ``\\:`` and ``'`` written ``'\\\\\\''``.
+    Both forms were checked against ffmpeg 8 on Windows, with spaces, commas,
+    brackets, semicolons and quotes in the folder names.
+    """
+    text = str(path)
+    if os.name == "nt":
+        text = text.replace("\\", "/")
+    if not any(ch in text for ch in _FILTER_SYNTAX):
+        return text
+    return "'" + text.replace(":", "\\:").replace("'", "'\\\\\\''") + "'"
 
 
 class NoiseModelMissing(ValueError):
@@ -211,7 +233,7 @@ def _noise_reduction(cfg):
                 "configured; pick a voice in the panel's noise-reduction "
                 "voice row, or use afftdn"
             )
-        return f"arnndn=model={model}"
+        return f"arnndn=model={filter_path(model)}"
     if method == "anlmdn":
         return "anlmdn"
     return "afftdn"

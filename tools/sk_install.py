@@ -34,12 +34,14 @@ silence is not).
 from __future__ import annotations
 
 import os
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
 import sk_usb
+import volumes
 
 SLOTS_PER_TAPE = 6
 TAPE_ORDER = "BGPRTY"
@@ -147,11 +149,7 @@ class CardTransport:
             pass
 
     def free_bytes(self):
-        try:
-            st = os.statvfs(self.root)
-            return st.f_bavail * st.f_frsize
-        except OSError:
-            return 0
+        return volumes.space(self.root)[0]
 
 
 # --- the instrument -------------------------------------------------------
@@ -325,7 +323,8 @@ def _bump(transport, chain, archive_dir, stamp=None):
         data = transport.read(letter, slot)
         if data:
             archived = _archive_write(
-                archive_dir or "/tmp", letter, slot, data, stamp or timestamp())
+                archive_dir or tempfile.gettempdir(), letter, slot, data,
+                stamp or timestamp())
         filled.pop()
 
     moves = 0
@@ -402,7 +401,8 @@ def describe():
         state["usb"]["detail"] = (
             "in transfer mode" if port else
             "connected, will switch to transfer mode" if midi else
-            "not connected"
+            "not connected" if sk_usb.SUPPORTED else
+            "USB transfer is not available on this system yet"
         )
     except Exception as error:                      # noqa: BLE001 — status never raises
         state["usb"]["detail"] = str(error)

@@ -136,7 +136,8 @@ def probe(path):
         "-show_entries", "stream=sample_fmt,sample_rate,channels",
         "-of", "json", str(path),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                            errors="replace")
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe failed: {result.stderr.strip()}")
     stream = json.loads(result.stdout)["streams"][0]
@@ -199,7 +200,9 @@ def write_config(settings, sk_dir):
         lines.append(key)
         lines.append(str(value))
     path = Path(sk_dir) / "config.txt"
-    path.write_text("\n".join(lines) + "\n")
+    # Bytes, not text: LF on every system, so a card written on Windows gets
+    # the same file as one written on Linux.
+    path.write_bytes(("\n".join(lines) + "\n").encode("ascii"))
     return path
 
 

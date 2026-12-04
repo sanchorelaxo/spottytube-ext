@@ -24,6 +24,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests import fakebin
+
 TOOLS = Path(__file__).resolve().parent.parent / "tools"
 
 
@@ -70,7 +72,12 @@ class CardFixture(unittest.TestCase):
         return [wav(slot) for slot in range(1, count + 1)]
 
 
+CHMOD_LOCKS = os.name != "nt"
+NO_CHMOD_LOCK = "chmod 000 does not lock a folder on Windows"
+
+
 class TestFindCard(unittest.TestCase):
+    @unittest.skipUnless(CHMOD_LOCKS, NO_CHMOD_LOCK)
     def test_unreadable_root_is_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
             blocked = Path(tmp) / "recovery"
@@ -81,6 +88,7 @@ class TestFindCard(unittest.TestCase):
             finally:
                 os.chmod(blocked, 0o700)
 
+    @unittest.skipUnless(CHMOD_LOCKS, NO_CHMOD_LOCK)
     def test_real_card_is_still_found_after_a_bad_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             blocked = Path(tmp) / "recovery"
@@ -649,6 +657,7 @@ class TestTransferDrop(CardFixture):
         self.install = sample_tool.sk_install
         self.usb = sample_tool.sk_install.sk_usb
 
+    @unittest.skipUnless(hasattr(os, "openpty"), "needs a pty, which Windows lacks")
     def test_a_vanished_device_reads_as_a_drop_not_an_errno(self):
         master, slave = os.openpty()
         path = os.ttyname(slave)
@@ -1774,12 +1783,8 @@ class TestBeatSliceOrchestration(CardFixture):
     def fake_aubio(self, stdout):
         bindir = self.root / "fakebin"
         bindir.mkdir(exist_ok=True)
-        script = bindir / "aubio"
-        script.write_text(
-            "#!/usr/bin/env python3\n"
-            "import sys\n"
-            "sys.stdout.write(" + repr(stdout) + ")\n")
-        script.chmod(0o755)
+        fakebin.write(bindir, "aubio",
+                      "import sys\nsys.stdout.write(" + repr(stdout) + ")")
         path = bindir.as_posix() + os.pathsep + os.environ["PATH"]
         with mock.patch.dict(os.environ, {"PATH": path}):
             yield
@@ -1791,7 +1796,19 @@ class TestBeatSliceOrchestration(CardFixture):
         Nothing is patched: the shipped lookup runs against a directory with no
         aubio in it while ffmpeg is still found, so the degraded path is proven
         on the delivered sample rather than on a stub.
+
+        Windows needs admin rights for symlinks, so there the PATH keeps every
+        folder except the ones that hold an aubio.
         """
+        if os.name == "nt":
+            kept = [entry for entry in os.environ["PATH"].split(os.pathsep)
+                    if entry and not shutil.which("aubio", path=entry)]
+            path = os.pathsep.join(kept)
+            if not shutil.which("ffmpeg", path=path):
+                self.skipTest("ffmpeg sits in the same folder as aubio")
+            with mock.patch.dict(os.environ, {"PATH": path}):
+                yield
+            return
         bindir = self.root / "nobin"
         bindir.mkdir(exist_ok=True)
         for entry in os.environ["PATH"].split(os.pathsep):
@@ -1868,7 +1885,9 @@ class TestBeatSliceOrchestration(CardFixture):
         with self.no_aubio():
             with self.assertRaises(RuntimeError) as caught:
                 self.build(source, slice_to_beat=True, slice_no_bpm="block")
-        self.assertIn("aubio-tools", str(caught.exception))
+        self.assertEqual(str(caught.exception), sample_tool.bs.AUBIO_MISSING_MESSAGE)
+        if os.name != "nt":   # Windows has no aubio package to name
+            self.assertIn("aubio-tools", str(caught.exception))
 
     def test_aubio_absent_skip_leaves_the_sample_alone_and_says_nothing(self):
         source = self.root / "source.wav"
@@ -1956,6 +1975,30 @@ class TestNoiseReductionReal(unittest.TestCase):
                       msg=f"error was {caught.exception!r}")
         self.assertFalse(dst.exists(),
                          msg="a failed cut must not leave a half-written sample")
+
+
+@unittest.skipUnless(os.name == "nt", "reads PATH from the Windows registry")
+class TestRefreshWindowsPath(unittest.TestCase):
+    """A bridge started before an install still finds the new program."""
+
+    def test_stale_path_gains_the_registry_folders(self):
+        environ = {"PATH": str(Path(__file__).parent)}
+        sample_tool.refresh_windows_path(environ)
+        folders = environ["PATH"].split(os.pathsep)
+        self.assertEqual(folders[0], str(Path(__file__).parent))
+        system32 = os.path.join(os.environ["SystemRoot"], "System32").lower()
+        self.assertIn(system32, [f.lower().rstrip("\\") for f in folders])
+
+    def test_folders_already_on_path_are_not_repeated(self):
+        environ = {"PATH": os.environ["PATH"]}
+        sample_tool.refresh_windows_path(environ)
+        once = dict(environ)
+        sample_tool.refresh_windows_path(environ)
+        self.assertEqual(environ, once)
+        names = [os.path.normcase(f.rstrip("\\/"))
+                 for f in environ["PATH"].split(os.pathsep) if f]
+        added = names[len([f for f in os.environ["PATH"].split(os.pathsep) if f]):]
+        self.assertEqual(len(added), len(set(added)))
 
 
 if __name__ == "__main__":
