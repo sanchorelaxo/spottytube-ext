@@ -24,7 +24,7 @@ jobs:
 
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg -y --no-progress
+        run: choco install ffmpeg-full -y --no-progress
 
       - name: Python tests
         run: python -m unittest discover -s tests -t . -v
