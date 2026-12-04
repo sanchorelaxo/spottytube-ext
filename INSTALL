@@ -209,8 +209,10 @@ USB transfer is not there yet.
    runs in the background, without a window.
 
    It downloads only what is missing: Python (about 30 MB), ffmpeg (about
-   250 MB) and yt-dlp (about 25 MB). With all three missing, allow a few
-   minutes.
+   250 MB), yt-dlp (about 25 MB) and aubio (about 2 MB, from aubio.org; it
+   finds the beats for beat slicing). With all of them missing, allow a few
+   minutes. If aubio can't be downloaded, the install still finishes and
+   samples go through uncut; run install-windows.cmd again later to retry.
 
    Windows may ask before it runs a downloaded file. Choose Run, or on a blue
    "Windows protected your PC" screen, More info and then Run anyway.
@@ -246,7 +248,8 @@ the new files. Then open the extensions page and press the reload arrow on the
 SpottyTube card.
 
 To uninstall, double-click uninstall-windows.cmd. It stops the bridge, removes
-it from the login and deletes SpottyTube's settings, log and download cache.
+it from the login and deletes SpottyTube's settings, log, download cache
+and its copy of aubio.
 
 The installer notes which programs it added. The uninstaller asks whether to
 remove those too, and leaves alone any that were on the computer before, since
@@ -259,10 +262,6 @@ folder.
 
 Things that work differently on Windows:
 
-  - aubio's Windows download doesn't include the command beat slicing uses
-    yet, so beat slicing can't run. Every sample
-    goes through uncut, with a warning in the panel. Turn off "Slice to
-    auto-detected BPM" in the settings to drop the warning.
   - The panel's restart button works for the bridge the installer started. A
     bridge started by hand in a terminal can't be restarted from the panel:
     press Ctrl+C in its window and run the python line again.
@@ -293,6 +292,11 @@ then runs in a terminal window that has to stay open while you sample.
    "can't open file" means the terminal is in another folder. The path before
    the > must be the project folder, the one that holds bridge.
 
+3. For beat slicing (optional), download aubio-0.4.6-win64.zip from
+   https://aubio.org/download, open it and copy everything in its bin folder
+   to %LOCALAPPDATA%\spottytube\aubio (paste that path into File Explorer's
+   address bar; create the folders if they are not there).
+
 Then carry on with "Prepare the card" in the Windows section above.
 
 Where things live
@@ -306,6 +310,7 @@ On Windows:
 
   HKCU\Software\Microsoft\Windows\CurrentVersion\Run   the autostart entry
   %LOCALAPPDATA%\spottytube\bridge.log                 the bridge's log
+  %LOCALAPPDATA%\spottytube\aubio                      aubio's beat tracker
   %APPDATA%\spottytube\settings.json                   the settings
 
 The longer story, including the widget controls, the slot order and the bridge

@@ -2,18 +2,21 @@
 """Beat detection for the sample tool: aubio in, beat times out.
 
 Detection only. aubio is shelled out and its stdout parsed; this module never
-writes an audio byte -- ffmpeg re-cuts the finished segment and wav_builder
-rewrites the plain-float header, exactly as the rest of the pipeline does.
+writes an audio byte itself -- ffmpeg re-cuts the finished segment and
+wav_builder rewrites the plain-float header, exactly as the rest of the
+pipeline does. ffmpeg also makes the throwaway 16-bit copy that the
+``aubiotrack`` fallback reads.
 
 Stdlib only (tests/test_stdlib_only.py fences tools/), the same rule the other
 tools follow; aubio is an optional external binary, resolved like
-``wav_builder.ffmpeg()``.
+``wav_builder.ffmpeg()``: the ``aubio`` command first, else ``aubiotrack``.
 """
 
 import math
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import wav_builder as wb
@@ -28,14 +31,13 @@ MIN_SPAN_SECONDS = 0.5
 # The exact string the warn path surfaces (spec "Delivery", global constraint).
 NO_BPM_MESSAGE = "No BPM found, cannot reslice"
 
-# The message for a missing aubio. It names the package, because the fix is an
-# install, not a setting. Windows has no package that brings the `aubio`
-# command (PyPI has only the source, winget has nothing, aubio.org's old
-# Windows zips carry the C tools), so there the fix that works is the setting.
+# The message for a missing aubio. It names the fix, because the fix is an
+# install, not a setting. On Windows the installer fetches aubio, so it says
+# to run that again.
 if os.name == "nt":
     AUBIO_MISSING_MESSAGE = (
-        "beat slicing needs the aubio command, which aubio's Windows download "
-        "lacks; turn off \"Slice to auto-detected BPM\" to skip it")
+        "aubio is not installed; run install-windows.cmd again to add it, or "
+        "turn off \"Slice to auto-detected BPM\"")
 else:
     AUBIO_MISSING_MESSAGE = (
         "aubio is not installed; install aubio-tools "
@@ -63,6 +65,38 @@ def aubio_binary():
     return shutil.which("aubio")
 
 
+def installed_aubio_dir(environ=None):
+    """Where install-windows.cmd unpacks aubio's Windows tools.
+
+    The folder rule of bridge/supervisor.state_dir() plus ``aubio``; a test
+    keeps the two in step. uninstall-windows.cmd deletes it with the rest.
+    """
+    environ = os.environ if environ is None else environ
+    if environ.get("SPOTTYTUBE_STATE_DIR"):
+        base = Path(environ["SPOTTYTUBE_STATE_DIR"])
+    elif os.name == "nt" and environ.get("LOCALAPPDATA"):
+        base = Path(environ["LOCALAPPDATA"]) / "spottytube"
+    else:
+        base = Path(environ.get("XDG_STATE_HOME")
+                    or Path.home() / ".local" / "state") / "spottytube"
+    return base / "aubio"
+
+
+def aubiotrack_binary():
+    """aubio's C beat tracker on PATH or where the installer put it, or None.
+
+    The fallback for a machine without the ``aubio`` command: aubio's Windows
+    download carries ``aubiotrack`` but not ``aubio``, which comes with
+    aubio's Python package.
+    """
+    found = shutil.which("aubiotrack")
+    if found:
+        return found
+    name = "aubiotrack.exe" if os.name == "nt" else "aubiotrack"
+    installed = installed_aubio_dir() / name
+    return str(installed) if installed.is_file() else None
+
+
 def parse_beats(stdout):
     """Beat times in seconds from aubio's stdout: sorted, unique, finite.
 
@@ -88,18 +122,49 @@ def parse_beats(stdout):
 def detect_beats(path, binary=None):
     """Run aubio's beat tracker over ``path``; return beat times in seconds.
 
-    Raises :class:`AubioMissing` (a ``RuntimeError``) when aubio is not
-    installed, so a caller can degrade instead of failing the build, or
-    ``RuntimeError`` when aubio is there but exits nonzero.
+    Without the ``aubio`` command, ``aubiotrack`` stands in (see
+    :func:`detect_beats_aubiotrack`). Raises :class:`AubioMissing` (a
+    ``RuntimeError``) when neither is installed, so a caller can degrade
+    instead of failing the build, or ``RuntimeError`` when one is there but
+    exits nonzero.
     """
-    binary = binary or aubio_binary()
     if binary is None:
-        raise AubioMissing(AUBIO_MISSING_MESSAGE)
+        binary = aubio_binary()
+        if binary is None:
+            track = aubiotrack_binary()
+            if track is None:
+                raise AubioMissing(AUBIO_MISSING_MESSAGE)
+            return detect_beats_aubiotrack(path, track)
     proc = subprocess.run(
         [binary, "beat", "-T", "seconds", str(path)],
         capture_output=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise RuntimeError(f"aubio failed: {proc.stderr.strip()}")
+    return parse_beats(proc.stdout)
+
+
+def detect_beats_aubiotrack(path, binary):
+    """Beat times in seconds from ``aubiotrack``, aubio's C beat tracker.
+
+    It runs the beat tracker ``aubio beat`` runs and prints the same one time
+    per line, so :func:`parse_beats` reads it unchanged. aubio's Windows build
+    reads only PCM WAV, not the plain-float WAVs this pipeline writes, so
+    ffmpeg makes a 16-bit copy for it first. On a 120 BPM drum loop it found
+    121.6 BPM, within one 512-sample analysis step.
+    """
+    with tempfile.TemporaryDirectory(prefix="spottytube-beats-") as tmp:
+        pcm = Path(tmp) / "beats.wav"
+        copy = subprocess.run(
+            [wb.ffmpeg(), "-y", "-loglevel", "error", "-i", str(path),
+             "-c:a", "pcm_s16le", str(pcm)],
+            capture_output=True, encoding="utf-8", errors="replace")
+        if copy.returncode != 0:
+            raise RuntimeError(f"ffmpeg failed: {copy.stderr.strip()}")
+        proc = subprocess.run(
+            [str(binary), "-i", str(pcm)],
+            capture_output=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise RuntimeError(f"aubiotrack failed: {proc.stderr.strip()}")
     return parse_beats(proc.stdout)
 
 

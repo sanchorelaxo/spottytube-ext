@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""The Windows installer's autostart entry and supervisor command line.
+"""The Windows installer: autostart entry, supervisor command, install record
+and the aubio download.
+
+The aubio tests unpack a zip built here; nothing is downloaded.
 
 The registry tests write under HKCU\\Software\\SpottyTubeTest, never the real
 Run key, and delete it afterwards.
@@ -8,11 +11,13 @@ Run: python -m unittest tests.test_install_windows -v
 """
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import os
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -176,6 +181,102 @@ class TestDataFolders(unittest.TestCase):
             installer.remove_empty_parents(leaf, home)
             self.assertFalse((home / ".hermes" / "cache").exists())
             self.assertTrue((home / ".hermes" / "config.yaml").exists())
+
+
+def aubio_zip(members):
+    """A zip shaped like aubio.org's, and its sha256."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    data = buffer.getvalue()
+    return data, hashlib.sha256(data).hexdigest()
+
+
+class TestUnpackAubio(unittest.TestCase):
+    """The pinned checksum, and that only bin/'s programs land, flat."""
+
+    MEMBERS = {
+        "aubio-0.4.6-win64/bin/aubiotrack.exe": b"track",
+        "aubio-0.4.6-win64/bin/libaubio-5.dll": b"lib",
+        "aubio-0.4.6-win64/bin/libaubio-5.def": b"def",
+        "aubio-0.4.6-win64/include/aubio/aubio.h": b"header",
+        "aubio-0.4.6-win64/README.md": b"readme",
+        "../bin/escape.txt": b"no",
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = Path(self.tmp.name) / "spottytube" / "aubio"
+
+    def test_keeps_only_the_programs_flat_in_the_folder(self):
+        data, digest = aubio_zip(self.MEMBERS)
+        installer.unpack_aubio(data, self.folder, sha256=digest)
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()),
+                         ["aubiotrack.exe", "libaubio-5.dll"])
+        self.assertEqual((self.folder / "aubiotrack.exe").read_bytes(), b"track")
+        self.assertEqual(sorted(p.name for p in self.folder.parent.iterdir()),
+                         ["aubio"], "no staging folder or stray file is left")
+
+    def test_unpacking_again_replaces_the_old_copy(self):
+        self.folder.mkdir(parents=True)
+        (self.folder / "old.dll").write_bytes(b"old")
+        data, digest = aubio_zip(self.MEMBERS)
+        installer.unpack_aubio(data, self.folder, sha256=digest)
+        self.assertFalse((self.folder / "old.dll").exists())
+
+    def test_a_wrong_checksum_writes_nothing(self):
+        data, _ = aubio_zip(self.MEMBERS)
+        with self.assertRaises(ValueError):
+            installer.unpack_aubio(data, self.folder)   # the real pinned sum
+        self.assertFalse(self.folder.parent.exists())
+
+    def test_a_zip_without_aubiotrack_is_refused(self):
+        data, digest = aubio_zip({"x/bin/aubioonset.exe": b"onset"})
+        with self.assertRaises(ValueError):
+            installer.unpack_aubio(data, self.folder, sha256=digest)
+        self.assertFalse(self.folder.exists())
+
+    def test_the_pin_is_the_one_aubio_publishes(self):
+        self.assertEqual(installer.AUBIO_SHA256,
+                         "97d4fe0e49d66db12881b94c2d2dc1e5f7126ce8bbeac30b8664e9c641360106")
+        self.assertTrue(installer.AUBIO_URL.startswith("https://aubio.org/"))
+
+
+class TestInstallAubio(unittest.TestCase):
+    def run_install(self, fetch, found=None):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(installer, "aubio_found", return_value=found), \
+             mock.patch.dict(os.environ, {"SPOTTYTUBE_STATE_DIR": tmp}), \
+             contextlib.redirect_stdout(out):
+            result = installer.install_aubio(fetch=fetch)
+            unpacked = (Path(tmp) / "aubio").exists()
+        return result, unpacked, out.getvalue()
+
+    def test_an_aubio_already_there_is_not_downloaded(self):
+        def fetch(_):
+            raise AssertionError("must not download")
+        result, unpacked, out = self.run_install(fetch, found="C:/aubio/aubio.exe")
+        self.assertTrue(result)
+        self.assertFalse(unpacked)
+        self.assertIn("found", out)
+
+    def test_a_failed_download_warns_and_carries_on(self):
+        def fetch(_):
+            raise OSError("no network")
+        result, unpacked, out = self.run_install(fetch)
+        self.assertFalse(result)
+        self.assertFalse(unpacked)
+        self.assertIn("no network", out)
+        self.assertIn("install-windows.cmd again", out)
+
+    def test_a_download_that_is_not_the_pinned_zip_is_refused(self):
+        result, unpacked, out = self.run_install(lambda _: b"<html>moved</html>")
+        self.assertFalse(result)
+        self.assertFalse(unpacked)
+        self.assertIn("checksum", out)
 
 
 @unittest.skipIf(os.name == "nt", "the refusal is for other systems")

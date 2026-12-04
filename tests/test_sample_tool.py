@@ -1835,15 +1835,21 @@ class TestBeatSliceOrchestration(CardFixture):
         on the delivered sample rather than on a stub.
 
         Windows needs admin rights for symlinks, so there the PATH keeps every
-        folder except the ones that hold an aubio.
+        folder except the ones that hold an aubio or an aubiotrack. The state
+        folder points at an empty one, so the copy install-windows.cmd unpacks
+        is not found either.
         """
+        state = self.root / "nostate"
+        state.mkdir(exist_ok=True)
         if os.name == "nt":
             kept = [entry for entry in os.environ["PATH"].split(os.pathsep)
-                    if entry and not shutil.which("aubio", path=entry)]
+                    if entry and not shutil.which("aubio", path=entry)
+                    and not shutil.which("aubiotrack", path=entry)]
             path = os.pathsep.join(kept)
             if not shutil.which("ffmpeg", path=path):
                 self.skipTest("ffmpeg sits in the same folder as aubio")
-            with mock.patch.dict(os.environ, {"PATH": path}):
+            with mock.patch.dict(os.environ, {
+                    "PATH": path, "SPOTTYTUBE_STATE_DIR": str(state)}):
                 yield
             return
         bindir = self.root / "nobin"
@@ -1865,7 +1871,8 @@ class TestBeatSliceOrchestration(CardFixture):
                 if not os.access(target, os.X_OK):
                     continue
                 link.symlink_to(target)
-        with mock.patch.dict(os.environ, {"PATH": bindir.as_posix()}):
+        with mock.patch.dict(os.environ, {
+                "PATH": bindir.as_posix(), "SPOTTYTUBE_STATE_DIR": str(state)}):
             yield
 
     def build(self, source, **settings):

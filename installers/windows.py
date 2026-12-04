@@ -3,6 +3,8 @@
 
 install-windows.cmd runs this once Python works. It does what install-linux.sh does on Linux:
 
+  - fetches aubio's beat tracker from aubio.org (checksum pinned) for beat
+    slicing, into %LOCALAPPDATA%\\spottytube\\aubio
   - installs ffmpeg and yt-dlp with winget when they are missing, and notes
     in installed.json which programs it added, so the uninstaller offers to
     remove only those
@@ -18,6 +20,8 @@ Stdlib only, like the bridge.
 """
 
 import argparse
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -25,6 +29,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -43,6 +48,10 @@ PROGRAMS = (              # (command, winget package id, download size in MB)
     ("yt-dlp", "yt-dlp.yt-dlp", 25),
 )
 PYTHON_PACKAGE = "Python.Python.3.13"   # install-windows.cmd installs it
+# aubio's own Windows build (no winget package exists). Pinned: the checksum
+# is the one aubio.org publishes next to the zip.
+AUBIO_URL = "https://aubio.org/bin/0.4.6/aubio-0.4.6-win64.zip"
+AUBIO_SHA256 = "97d4fe0e49d66db12881b94c2d2dc1e5f7126ce8bbeac30b8664e9c641360106"
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
@@ -134,13 +143,74 @@ def update_record(found, installed, path=None):
     return record
 
 
+def aubio_found():
+    return beat_slice.aubio_binary() or beat_slice.aubiotrack_binary()
+
+
+def download(url, timeout=60):
+    with urllib.request.urlopen(url, timeout=timeout) as reply:
+        return reply.read()
+
+
+def unpack_aubio(data, folder, sha256=AUBIO_SHA256):
+    """Check the zip against its pinned checksum, then put its programs in ``folder``.
+
+    Only the .exe and .dll files from the zip's bin folder are kept, by file
+    name, so no path inside the zip decides where anything lands. A wrong
+    checksum or a zip without aubiotrack.exe raises ValueError and leaves
+    ``folder`` as it was.
+    """
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != sha256:
+        raise ValueError(f"the download is not aubio 0.4.6 (checksum {digest[:12]}...)")
+    archive = zipfile.ZipFile(io.BytesIO(data))
+    programs = {}
+    for member in archive.infolist():
+        parts = member.filename.replace("\\", "/").split("/")
+        name = parts[-1]
+        if len(parts) >= 2 and parts[-2] == "bin" and name.lower().endswith((".exe", ".dll")):
+            programs[name] = archive.read(member)
+    if "aubiotrack.exe" not in programs:
+        raise ValueError("the aubio download holds no aubiotrack.exe")
+    staging = folder.with_name(folder.name + ".new")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    for name, content in programs.items():
+        (staging / name).write_bytes(content)
+    shutil.rmtree(folder, ignore_errors=True)
+    os.replace(staging, folder)
+
+
+def install_aubio(fetch=download):
+    """Fetch aubio's beat tracker from aubio.org unless one is already there.
+
+    Optional: on failure the samples go through uncut, as before, so this
+    warns and carries on. aubio is GPL; it is downloaded from aubio.org on
+    this machine, not shipped with SpottyTube.
+    """
+    found = aubio_found()
+    if found:
+        say("found", f"aubio ({found})")
+        return True
+    say("install", "aubio's beat tracker, a download of about 2 MB (aubio.org)")
+    try:
+        unpack_aubio(fetch(AUBIO_URL), beat_slice.installed_aubio_dir())
+    except (OSError, ValueError, zipfile.BadZipFile) as error:
+        say("warning", f"aubio: {error}")
+        say("", "Samples go through uncut until it is there; run "
+                "install-windows.cmd again to retry.")
+        return False
+    say("found", f"aubio ({beat_slice.aubiotrack_binary()})")
+    return True
+
+
 def report_aubio():
-    found = beat_slice.aubio_binary()
+    found = aubio_found()
     if found:
         say("found", f"aubio ({found})")
     else:
-        say("note", "aubio is not installed: samples go through uncut. Turn off")
-        say("", "\"Slice to auto-detected BPM\" in the panel's settings to drop the warning.")
+        say("note", "aubio is not installed: samples go through uncut. Run")
+        say("", "install-windows.cmd without --skip-programs to add it.")
 
 
 def pythonw(python=None):
@@ -337,7 +407,9 @@ def install(port, autostart=True, programs=True, installed_python=False):
             print(f"error: still missing: {', '.join(still)}. Close this window, "
                   "open a new terminal and run install-windows.cmd again.", file=sys.stderr)
             return 1
-    report_aubio()
+        install_aubio()
+    else:
+        report_aubio()
 
     if supervisor.running():
         if not supervisor.stop():

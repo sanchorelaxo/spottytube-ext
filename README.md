@@ -30,9 +30,9 @@ instead. The widget shows a red dot when neither is possible.
    Documents.
 2. Run the installer for your computer:
    - Windows: double-click `install-windows.cmd`. It downloads only what is
-     missing: Python (about 30 MB), ffmpeg (about 250 MB) and yt-dlp (about
-     25 MB). The first time can take a few minutes. `uninstall-windows.cmd`
-     removes it all again.
+     missing: Python (about 30 MB), ffmpeg (about 250 MB), yt-dlp (about
+     25 MB) and aubio (about 2 MB). The first time can take a few minutes.
+     `uninstall-windows.cmd` removes it all again.
    - Linux: open a terminal in the folder and type `./install-linux.sh`.
      [INSTALL](INSTALL) lists what to install first.
 3. Add the extension to Chrome or Brave: open `chrome://extensions`, turn on
@@ -41,10 +41,10 @@ instead. The widget shows a red dot when neither is possible.
    ready to sample.
 
 Optional: [aubio](https://aubio.org/) finds a sample's beats, so the panel can
-cut it on the beat. The installers don't add it. On Linux, install it with
-`sudo apt install aubio-tools`. aubio's Windows download doesn't include the
-command SpottyTube uses yet, so on Windows samples go through uncut with a warning.
-Turning off "Slice to auto-detected BPM" in the panel's settings hides it.
+cut it on the beat. The Windows installer downloads it from aubio.org. On
+Linux, install it yourself with `sudo apt install aubio-tools`. Without aubio,
+samples go through uncut with a warning. Turning off "Slice to auto-detected
+BPM" in the panel's settings hides it.
 
 Every step explained, and what to do when something goes wrong:
 [INSTALL](INSTALL).
@@ -111,7 +111,8 @@ Step by step: the Windows section of [INSTALL](INSTALL).
 
 `install-windows.cmd` makes sure Python 3.9+ works (winget installs 3.13 if not), then
 runs `installers/windows.py`. That installs ffmpeg and yt-dlp with winget when
-they are missing and writes a per-user `HKCU\...\CurrentVersion\Run` entry that
+they are missing, fetches aubio's beat tracker from aubio.org (see below) and
+writes a per-user `HKCU\...\CurrentVersion\Run` entry that
 starts `bridge/supervisor.py` under pythonw.exe, so no window opens. Nothing
 needs administrator rights, and re-running restarts the bridge on the code on
 disk.
@@ -129,6 +130,10 @@ Without the installer, run the bridge in a terminal you keep open:
     winget install yt-dlp.yt-dlp
     python bridge\spottytube_bridge.py      from this folder, in a new terminal
 
+For beat slicing without the installer, unzip `bin\` of aubio.org's
+`aubio-0.4.6-win64.zip` into `%LOCALAPPDATA%\spottytube\aubio`, or put that
+`bin\` folder on PATH (`aubiotrack.exe` needs the `libaubio-5.dll` beside it).
+
 Load the extension the same way as on Linux. The card is found on any
 removable FAT32 or exFAT drive that holds an `SK` folder; `--card E:\` points
 the command-line tool at one by hand.
@@ -140,9 +145,12 @@ What differs from Linux:
   fix, which the panel shows instead of "connect usb".
 - Beat slicing: the `aubio` command comes with aubio's Python package, and PyPI
   has only its source for Windows, which needs a C compiler; winget has no
-  aubio. The Windows builds on aubio.org (0.4.6, 2017) carry the C tools such
-  as `aubiotrack`, not `aubio beat`. So each sample goes through uncut with a
-  warning. Turn off "Slice to auto-detected BPM" to drop the warning.
+  aubio. The Windows build on aubio.org (0.4.6, 2017) carries the C tools,
+  `aubiotrack` among them, so the installer downloads that zip (checksum
+  pinned) into `%LOCALAPPDATA%\spottytube\aubio`. Without the `aubio`
+  command, `tools/beat_slice.py` runs `aubiotrack` instead. That build reads
+  only PCM WAV, so ffmpeg first makes a throwaway 16-bit copy of the sample.
+  aubio is GPL; it is downloaded on the user's machine, not shipped here.
 - The panel's restart button works under the supervisor. A bridge started by
   hand answers 409: stop it with Ctrl+C and start it again.
 - Settings live in `%APPDATA%\spottytube\settings.json`.
@@ -452,8 +460,9 @@ to 3 kHz, the band a voice lives in.
   speed change cannot move the beats. On by default: it costs one extra
   aubio pass per sample, and a sample with no clear pulse is sent uncut (see
   `slice_no_bpm`). Needs the `aubio` CLI on PATH (`sudo apt install
-  aubio-tools`); without it nothing can be measured, which counts as no BPM
-  and goes to `slice_no_bpm` like any other sample.
+  aubio-tools`), or else `aubiotrack` (what install-windows.cmd fetches);
+  without either nothing can be measured, which counts as no BPM and goes to
+  `slice_no_bpm` like any other sample.
 - `slice_no_bpm` (`warn`) — what happens when the beat tracker finds no
   usable BPM: fewer than four beats, or a first-to-last beat span under half
   a second. `skip` sends the sample uncut with no message; `warn` sends it
@@ -543,7 +552,7 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 380 python tests
+    python3 -m unittest discover -s tests -t . -v       # 395 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
                 tests/test_widget_wiring.mjs            # 82 widget tests
@@ -570,7 +579,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   these filters lives in `tests/test_sample_tool.py`. One exception runs
   ffmpeg here: a model path with a drive colon, spaces, commas, brackets, a
   semicolon and a quote has to reach `arnndn` intact.
-- `tests/test_beat_slice.py` — 13 tests: the beat-slicing seam
+- `tests/test_beat_slice.py` — 20 tests: the beat-slicing seam
   (`tools/beat_slice.py`). The parser and the bounds arithmetic are pure, so
   a stdout line read whole (never whitespace-split, or the `bpm: 120` line
   becomes a phantom beat), an under-4-beat or under-0.5 s span that must be
@@ -582,7 +591,11 @@ both suites on Ubuntu and on Windows for every push and pull request.
   A third pins that a failed cut raises `RuntimeError`, not
   `CalledProcessError`, so the CLI shows one clean line, and that a missing
   aubio raises its own `AubioMissing` while a failing aubio does not, which is
-  what lets the tool degrade one and report the other. `tools/` stays
+  what lets the tool degrade one and report the other. The `aubiotrack`
+  fallback runs against a fake that refuses float WAV the way aubio's Windows
+  build does, so it passes only if real ffmpeg made the 16-bit copy; its
+  failure is an error, not "missing", and its folder is pinned to the
+  supervisor's state folder so the uninstaller removes it. `tools/` stays
   stdlib-only: aubio is shelled out, never imported.
 - `tests/test_rnnoise_models.py` — 4 tests: the bundled rnnoise voices
   (`tools/rnnoise_models.py`). Each voice name resolves to a shipped `.rnnn`
@@ -638,12 +651,15 @@ both suites on Ubuntu and on Windows for every push and pull request.
   it), the log roll-over, and on Windows real processes: the stop event, a
   second supervisor exiting at once, and the job object taking the bridge
   down when the supervisor is killed.
-- `tests/test_install_windows.py` — 17 tests: the supervisor command line,
+- `tests/test_install_windows.py` — 25 tests: the supervisor command line,
   pythonw preferred so no window opens, the autostart entry written,
   replaced and removed under a throwaway `HKCU\Software\SpottyTubeTest` key,
   the install record (a program the installer added stays marked as added),
   the uninstaller removing only those programs and only after a yes, and the
   data folders: the default cache goes, a cache folder the user chose stays.
+  The aubio download unpacks a zip built in the test: a wrong checksum or a
+  zip without `aubiotrack.exe` writes nothing, only `bin/`'s programs land,
+  and a failed download warns and lets the install carry on.
 - `tests/test_wav_builder.py` — 6 tests: the vendored module still has the API
   this project calls, its tape set and sample format agree with the rest of the
   pipeline, exactly one copy exists in the repo, and a real ffmpeg cut converts

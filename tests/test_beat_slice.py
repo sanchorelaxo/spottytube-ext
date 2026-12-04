@@ -88,7 +88,8 @@ class TestDetectBeats(unittest.TestCase):
         # tell "not installed" (degrade through slice_no_bpm) apart from
         # "aubio failed" (an error). AubioMissing stays a RuntimeError: that is
         # the type the CLI and the bridge turn into one clean stderr line.
-        with mock.patch.object(self.bs, "aubio_binary", return_value=None):
+        with mock.patch.object(self.bs, "aubio_binary", return_value=None), \
+                mock.patch.object(self.bs, "aubiotrack_binary", return_value=None):
             with self.assertRaises(self.bs.AubioMissing) as ctx:
                 self.bs.detect_beats(self.src)
         self.assertTrue(issubclass(self.bs.AubioMissing, RuntimeError))
@@ -96,6 +97,99 @@ class TestDetectBeats(unittest.TestCase):
         self.assertEqual(str(ctx.exception), self.bs.AUBIO_MISSING_MESSAGE)
         if os.name != "nt":   # Windows has no aubio package to name
             self.assertIn("aubio-tools", str(ctx.exception))
+        else:                 # the installer fetches it there
+            self.assertIn("install-windows.cmd", str(ctx.exception))
+
+
+class TestAubiotrackFallback(unittest.TestCase):
+    """Without the ``aubio`` command, ``aubiotrack`` reads a 16-bit copy.
+
+    aubio's Windows build refuses float WAV ("AudioFormat should be 1"), so
+    the fake refuses it too: the test passes only if ffmpeg really made a PCM
+    copy. Real ffmpeg, as in TestReslice.
+    """
+
+    FAKE = (
+        "import sys\n"
+        "path = sys.argv[sys.argv.index('-i') + 1]\n"
+        "data = open(path, 'rb').read()\n"
+        "if int.from_bytes(data[20:22], 'little') != 1:\n"
+        "    sys.stderr.write('AudioFormat should be 1\\n')\n"
+        "    sys.exit(1)\n"
+        "print('0.5\\n1.0\\n1.5\\n2.0')\n")
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.bs = _load("beat_slice")
+        self.src = self.root / "src.WAV"
+        self.src.write_bytes(wav(1, seconds=1.0))   # plain float, as shipped
+
+    def detect(self, body):
+        fake = fakebin.write(self.root, "fake_aubiotrack", body)
+        with mock.patch.object(self.bs, "aubio_binary", return_value=None), \
+                mock.patch.object(self.bs, "aubiotrack_binary",
+                                  return_value=str(fake)):
+            return self.bs.detect_beats(self.src)
+
+    def test_fallback_hands_aubiotrack_a_pcm_copy_and_parses_its_beats(self):
+        self.assertEqual(self.detect(self.FAKE), [0.5, 1.0, 1.5, 2.0])
+
+    def test_fallback_leaves_no_copy_behind(self):
+        self.detect(self.FAKE)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()
+                                if p.suffix.lower() == ".wav"), ["src.WAV"])
+
+    def test_aubiotrack_failure_is_an_error_not_missing(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            self.detect("import sys\nsys.stderr.write('boom\\n')\nsys.exit(1)")
+        self.assertNotIsInstance(ctx.exception, self.bs.AubioMissing)
+        self.assertIn("aubiotrack failed", str(ctx.exception))
+        self.assertIn("boom", str(ctx.exception))
+
+    def test_aubio_command_wins_over_aubiotrack(self):
+        aubio = fakebin.write(self.root, "fake_aubio", "print('7.0')")
+        with mock.patch.object(self.bs, "aubio_binary", return_value=str(aubio)), \
+                mock.patch.object(self.bs, "aubiotrack_binary",
+                                  side_effect=AssertionError("not asked")):
+            self.assertEqual(self.bs.detect_beats(self.src), [7.0])
+
+
+class TestInstalledAubio(unittest.TestCase):
+    """Where install-windows.cmd unpacks aubio, and that the lookup finds it."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.bs = _load("beat_slice")
+
+    def test_folder_is_the_supervisor_state_folder_plus_aubio(self):
+        # The uninstaller deletes the state folder, so the aubio copy goes too.
+        spec = importlib.util.spec_from_file_location(
+            "supervisor_for_beat_test", HERE.parent / "bridge" / "supervisor.py")
+        supervisor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(supervisor)
+        for environ in ({"SPOTTYTUBE_STATE_DIR": str(self.root)},
+                        {"LOCALAPPDATA": str(self.root)},
+                        {"XDG_STATE_HOME": str(self.root)},
+                        {}):
+            with self.subTest(environ=environ):
+                self.assertEqual(self.bs.installed_aubio_dir(environ),
+                                 supervisor.state_dir(environ) / "aubio")
+
+    def test_finds_the_installed_copy_when_path_has_none(self):
+        folder = self.root / "aubio"
+        folder.mkdir()
+        exe = folder / ("aubiotrack.exe" if os.name == "nt" else "aubiotrack")
+        exe.write_bytes(b"")
+        with mock.patch.dict(os.environ, {"SPOTTYTUBE_STATE_DIR": str(self.root)}), \
+                mock.patch.object(self.bs.shutil, "which", return_value=None):
+            self.assertEqual(self.bs.aubiotrack_binary(), str(exe))
+
+    def test_none_when_nothing_is_installed(self):
+        with mock.patch.dict(os.environ, {"SPOTTYTUBE_STATE_DIR": str(self.root)}), \
+                mock.patch.object(self.bs.shutil, "which", return_value=None):
+            self.assertIsNone(self.bs.aubiotrack_binary())
 
 
 class TestChooseBounds(unittest.TestCase):
