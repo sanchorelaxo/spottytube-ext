@@ -16,7 +16,10 @@ Scopes say who reads a key:
     bridge  applied to the running bridge process (tool path, USB port)
 
 Empty text values mean "use the built-in default" (``tool_path``,
-``usb_port``, ``cache_dir``).
+``usb_port``, ``cache_dir``, ``card_root``).
+
+A field marked ``hidden`` is set by another control, not typed: the gear
+panel leaves it out (``card_root`` comes from the panel's card list).
 
 Every field carries a ``help`` string; the GUI shows it as the on-hover
 description of the setting's label. Keep them accurate when editing the
@@ -278,6 +281,16 @@ SCHEMA = [
         "help": "Where downloads and cut segments are cached. Empty uses "
                 "~/.hermes/cache/spotykach. Point it at a bigger disk if "
                 "sources are large; existing cache files are not moved.",
+    },
+    {
+        # Chosen in the panel's card list, never typed: "hidden" keeps it out
+        # of the gear panel, and a value naming no card in a reader is ignored.
+        "key": "card_root", "section": "bridge", "scope": "tool",
+        "label": "Spotykach card", "control": "text", "default": "",
+        "hidden": True,
+        "help": "The card samples go to when more than one card with an SK "
+                "folder is in a reader. Set by choosing a card in the panel. "
+                "Empty: the only such card.",
     },
 
     # --- advanced: the ffmpeg knobs, collapsed in the panel ----------------
@@ -545,7 +558,7 @@ SCHEMA = [
 KEYS = tuple(field["key"] for field in SCHEMA)
 FIELDS = {field["key"]: field for field in SCHEMA}
 CARD_KEYS = _CONFIG_KEYS
-TEXT_KEYS = ("tool_path", "usb_port", "cache_dir")
+TEXT_KEYS = ("tool_path", "usb_port", "cache_dir", "card_root")
 
 MAX_TEXT_LEN = 512
 

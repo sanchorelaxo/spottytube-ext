@@ -105,6 +105,11 @@ Open any video page. A small SpottyTube panel appears in the bottom right.
 If the panel does not appear, reload the page once. The widget is added when a
 page loads, so it is not there on pages that were already open.
 
+The SpottyTube button in the browser toolbar opens a small window with a
+switch to hide the panel, and buttons to restart the bridge or stop it until
+you next log in to your computer. If you don't see the button, click the
+puzzle piece in the toolbar and pin SpottyTube.
+
 If you are updating an extension you already loaded: open the extensions page
 (chrome://extensions or brave://extensions), find SpottyTube and press the
 reload arrow on its card. Then reload your video page. The panel title shows
@@ -203,10 +208,10 @@ USB transfer is not there yet.
      git clone https://github.com/sanchorelaxo/spottytube-ext.git
 
 2. Run the installer. Double-click install-windows.cmd in the project folder
-   (File Explorer may show it as just install-windows). It
-   installs Python, ffmpeg and yt-dlp with winget when they are missing,
-   starts the bridge, and starts it again each time you log in. The bridge
-   runs in the background, without a window.
+   (File Explorer may show it as just install-windows). It installs Python,
+   ffmpeg and yt-dlp with winget when they are missing, starts the bridge,
+   and starts it again each time you sign in to Windows. The bridge runs in
+   the background, without a window.
 
    It downloads only what is missing: Python (about 30 MB), ffmpeg (about
    250 MB), yt-dlp (about 25 MB) and aubio (about 2 MB, from aubio.org; it
@@ -222,8 +227,9 @@ USB transfer is not there yet.
 
 3. Prepare the card. Take the SD card out of the Spotykach and put it in a
    card reader. The bridge looks for a removable drive with a folder named SK
-   at the top. A card the Spotykach has saved to already has one. On a
-   freshly formatted card, create an empty folder named SK yourself.
+   at the top. A card the Spotykach has saved to already has one. A freshly
+   formatted card has none yet: once the extension is loaded, the panel lists
+   the card with a "Set up as Spotykach card" button that creates it.
 
    When you are done sampling, put the card back in before you power the
    Spotykach on: it only reads the card at power-up.
@@ -241,6 +247,19 @@ USB transfer is not there yet.
 
    The dot updates within 20 seconds. If the panel does not appear, reload
    the page once.
+
+   When the card needs you, a list of cards appears under the red line: "Set
+   up as Spotykach card" on a card without an SK folder, or "Use this card"
+   when two Spotykach cards are in and SpottyTube can't tell which one you
+   mean. It remembers your choice.
+
+To stop the bridge without uninstalling, click the SpottyTube button in the
+browser toolbar and choose Stop. It stays off until you next sign in to
+Windows (signing in to Chrome doesn't start it), or until you double-click
+install-windows.cmd. Restart in the same window stops it and starts it again
+at once. The window also has a switch to hide the panel on video pages. If you
+don't see the button, click the puzzle piece in the toolbar and pin
+SpottyTube.
 
 To update later, download the new release, copy the contents of its project
 folder over yours and run install-windows.cmd again: it restarts the bridge on

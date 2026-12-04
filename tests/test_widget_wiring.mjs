@@ -121,7 +121,7 @@ test("cached settings survive a reload", () => {
   // their own key and re-applied (including the stored default mode) on load.
   assert.doesNotMatch(content, /mode: ui\.mode/);
   assert.match(content, /spottytubeSettings: cfg/);
-  assert.match(content, /\["spottytube", "spottytubeSettings"\]/);
+  assert.match(content, /\["spottytube", "spottytubeSettings"[\],]/);
   assert.match(content, /applySettings\(/);
 });
 
@@ -608,4 +608,121 @@ test("a done job with no warning walks the unchanged success path", async () => 
   assert.doesNotMatch(last.text, /No BPM/);
   assert.doesNotMatch(last.text, /warning/i);
   assert.equal(last.kind, "ok");
+});
+
+// --- toolbar popup: show switch, bridge status, stop ------------------------
+
+const popupHtml = readFileSync(join(ext, "popup.html"), "utf8");
+const popup = readFileSync(join(ext, "popup.js"), "utf8");
+
+test("the toolbar button opens the popup, which loads its own script", () => {
+  assert.equal(manifest.action.default_popup, "popup.html");
+  assert.match(popupHtml, /<script src="popup\.js"><\/script>/);
+  // MV3 refuses inline script in extension pages.
+  assert.doesNotMatch(popupHtml, /<script>/);
+  assert.match(popupHtml, /Show the panel on video pages/);
+});
+
+test("the popup switch and every panel share one storage key", () => {
+  assert.match(popup, /const SHOW_KEY = "spottytubeShow"/);
+  assert.match(content, /"spottytubeShow"\]/);
+  assert.match(content, /changes\.spottytubeShow/);
+  assert.match(content, /chrome\.storage\.onChanged\.addListener/);
+});
+
+test("a hidden panel stops asking the bridge until it is shown again", () => {
+  const fn = extract("applyShown");
+  assert.match(fn, /host\.style\.display = ui\.shown \? "" : "none"/);
+  assert.match(fn, /if \(ui\.shown\) refreshStatus\(\)/);
+  assert.match(content, /else if \(ui\.shown\) refreshStatus\(\)/);
+  // A switch left off must not flash the panel on load.
+  assert.match(content, /host\.style\.display = "none";[^\n]*\r?\n\s*document\.documentElement\.appendChild\(host\)/);
+});
+
+test("stop posts /stop and the popup says how to start the bridge again", () => {
+  assert.match(background, /stop: \(\) => call\("\/stop", \{ method: "POST" \}\)/);
+  assert.match(popup, /type: "stop"/);
+  assert.match(popup, /install-windows\.cmd/);
+  assert.match(popup, /install-linux\.sh/);
+  assert.match(popup, /systemctl --user start spottytube-bridge/);
+});
+
+test("the popup points a 'below' hint at the panel, where the card list is", () => {
+  const setDetail = (node, text) => { node.text = text; };
+  const node = () => ({});
+  const el = { card: node() };
+  const src = popup.match(/function showCard\([^)]*\) \{[\s\S]*?\r?\n\}/);
+  assert.ok(src, "could not extract showCard() from popup.js");
+  const showCard = new Function("el", "setDetail", src[0] + "\nreturn showCard;")(el, setDetail);
+  showCard({ ok: true, ready: false, hint: "2 Spotykach cards are in: choose the one to use below" });
+  assert.equal(el.card.text, "2 Spotykach cards are in: choose the one to use in the panel on a video page");
+  showCard({ ok: true, ready: false, hint: "the card in D:\\ is read-only: check its lock switch" });
+  assert.equal(el.card.text, "the card in D:\\ is read-only: check its lock switch");
+});
+
+test("the popup restarts the bridge and waits for it to answer again", () => {
+  assert.match(popupHtml, /class="restart"/);
+  assert.match(popup, /type: "restart"/);
+  const fn = popup.slice(popup.indexOf("async function restartBridge"),
+                         popup.indexOf("async function stopBridge"));
+  assert.match(fn, /type: "health"/);
+  assert.match(fn, /reply\.check/);
+  assert.match(popup, /el\.restart\.addEventListener\("click", restartBridge\)/);
+});
+
+test("the popup puts only its own fixed text through innerHTML", () => {
+  const sets = popup.match(/\.innerHTML = [^;]+;/g) || [];
+  assert.deepEqual(sets, [".innerHTML = await startHelp();"]);
+});
+
+// --- card list --------------------------------------------------------------
+
+test("the worker posts the card choices to the bridge", () => {
+  assert.match(background, /cards: \(\) => call\("\/cards"\)/);
+  assert.match(background, /cardUse: \(msg\) => call\("\/cards\/use"/);
+  assert.match(background, /cardSetup: \(msg\) => call\("\/cards\/setup"/);
+});
+
+test("a hidden schema field is left out of the settings panel", () => {
+  assert.match(extract("renderFields"), /field\.section === section\.key && !field\.hidden/);
+});
+
+test("each card row offers the action that fits it", () => {
+  // The shipped renderCards against a stub DOM.
+  const node = () => ({
+    children: [], className: "", textContent: "", title: "", listeners: {},
+    append(...kids) { this.children.push(...kids); },
+    addEventListener(type, fn) { this.listeners[type] = fn; }
+  });
+  const el = { cards: node() };
+  const chosen = [];
+  const render = new Function(
+    "el", "document", "cardInfo", "chooseCard",
+    extract("renderCards") + "\nreturn renderCards;"
+  )(el, { createElement: node }, () => "", (...args) => chosen.push(args));
+  render([
+    { root: "E:\\", label: "SPOTY", sk: true, writable: true, in_use: true },
+    { root: "F:\\", label: "", sk: true, writable: true, in_use: false },
+    { root: "G:\\", label: "", sk: false, writable: true, in_use: false },
+    { root: "H:\\", label: "", sk: false, writable: false, in_use: false }
+  ]);
+  const rows = el.cards.children;
+  const button = (row) => row.children.find((kid) => kid.className === "cuse");
+  assert.equal(rows.length, 4);
+  assert.equal(button(rows[0]), undefined, "the card in use needs no button");
+  assert.equal(button(rows[1]).textContent, "Use this card");
+  assert.equal(button(rows[2]).textContent, "Set up as Spotykach card");
+  assert.equal(button(rows[3]), undefined, "a locked card can't be set up");
+  button(rows[2]).listeners.click();
+  assert.deepEqual(chosen.map((args) => args.slice(0, 2)), [["cardSetup", "G:\\"]]);
+  assert.equal(el.cards.hidden, false);
+  render(null);
+  assert.equal(el.cards.hidden, true);
+});
+
+test("the card list follows every status check and hides for USB", () => {
+  const sync = extract("syncCards");
+  assert.match(sync, /status\.transport === "usb"/);
+  assert.match(sync, /type: "cards"/);
+  assert.match(extract("refreshStatus"), /await syncCards\(status\)/);
 });

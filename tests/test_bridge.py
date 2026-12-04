@@ -543,5 +543,103 @@ class TestRestart(ServerCase):
         self.assertEqual(body["version"], bridge.VERSION)
 
 
+class TestStop(ServerCase):
+    """POST /stop: answer, then exit 0, which neither systemd nor the supervisor restarts."""
+
+    def stop(self):
+        scheduled = []
+        original = bridge.schedule_exit
+        bridge.schedule_exit = lambda *a, **kw: scheduled.append(a)
+        try:
+            status, body, _ = self.request("/stop", "POST")
+        finally:
+            bridge.schedule_exit = original
+        return status, body, scheduled
+
+    def test_it_answers_then_schedules_a_clean_exit(self):
+        status, body, scheduled = self.stop()
+        self.assertEqual(status, 200)
+        self.assertTrue(body["stopping"])
+        self.assertEqual(scheduled, [(0,)])
+
+    def test_a_sample_in_progress_is_not_cut_short(self):
+        with mock.patch.object(self.server.store, "pending", return_value=1):
+            status, body, scheduled = self.stop()
+        self.assertEqual(status, 409)
+        self.assertIn("sample", body["error"])
+        self.assertEqual(scheduled, [])
+
+    def test_schedule_exit_passes_its_code(self):
+        calls = []
+        bridge.schedule_exit(0, exit_fn=calls.append, delay=0.01)
+        time.sleep(0.3)
+        self.assertEqual(calls, [0])
+
+
+class TestCards(ServerCase):
+    """The card list and the two choices, against folders standing in for drives."""
+
+    def setUp(self):
+        super().setUp()
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="spottytube-bridge-cards-"))
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.e = self.tmp / "E"
+        (self.e / "SK").mkdir(parents=True)
+        self.blank = self.tmp / "F"
+        self.blank.mkdir()
+        roots = mock.patch.object(bridge, "card_roots",
+                                  return_value=[self.e, self.blank])
+        roots.start()
+        self.addCleanup(roots.stop)
+        settings = mock.patch.dict(os.environ, {
+            "SPOTTYTUBE_SETTINGS": str(self.tmp / "settings.json")})
+        settings.start()
+        self.addCleanup(settings.stop)
+
+    def test_the_list_names_the_card_in_use(self):
+        status, body, _ = self.request("/cards")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["using"], str(self.e))
+        self.assertEqual([row["root"] for row in body["cards"]],
+                         [str(self.e), str(self.blank)])
+
+    def test_setup_creates_sk_and_uses_the_card(self):
+        status, body, _ = self.request("/cards/setup", "POST", {"root": str(self.blank)})
+        self.assertEqual(status, 200, body)
+        self.assertTrue((self.blank / "SK").is_dir())
+        self.assertEqual(body["using"], str(self.blank),
+                         "the card just set up is the one used, not the other")
+        self.assertEqual(bridge.visible_card(), str(self.blank))
+
+    def test_use_switches_between_set_up_cards(self):
+        (self.blank / "SK").mkdir()
+        _, body, _ = self.request("/cards")
+        self.assertIsNone(body["using"], "two cards and no choice: none is used")
+        status, body, _ = self.request("/cards/use", "POST", {"root": str(self.e)})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["using"], str(self.e))
+
+    def test_use_refuses_a_card_without_sk(self):
+        status, body, _ = self.request("/cards/use", "POST", {"root": str(self.blank)})
+        self.assertEqual(status, 409)
+        self.assertFalse((self.blank / "SK").exists())
+
+    def test_only_a_listed_card_is_touched(self):
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        status, body, _ = self.request("/cards/setup", "POST", {"root": str(elsewhere)})
+        self.assertEqual(status, 404)
+        self.assertIn("still in the reader", body["error"])
+        self.assertFalse((elsewhere / "SK").exists())
+
+    def test_a_locked_card_is_not_set_up(self):
+        with mock.patch.object(bridge.volumes, "space", return_value=(0, False)):
+            status, body, _ = self.request("/cards/setup", "POST", {"root": str(self.blank)})
+        self.assertEqual(status, 409)
+        self.assertIn("lock switch", body["error"])
+        self.assertFalse((self.blank / "SK").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

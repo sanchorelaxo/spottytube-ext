@@ -28,7 +28,7 @@
 
   const ui = { collapsed: false, left: null, top: null,
              busy: false, timer: null, online: null, ready: false, transport: null,
-             notReadyText: null };
+             notReadyText: null, shown: true };
 
   // --- page facts ---------------------------------------------------------
 
@@ -163,6 +163,22 @@
       .status.err { color: #ff8a8a; }
       .status.busy { color: #f5c451; }
       .status a { color: #7fb4ff; }
+      .cards { display: grid; gap: 6px; }
+      .card {
+        display: grid; gap: 5px; padding: 6px 8px; border-radius: 8px;
+        background: #0f1115; border: 1px solid #262a33;
+      }
+      .card.inuse { border-color: #2c5b46; }
+      .cname { font: 500 12px/1.3 ui-monospace, SFMono-Regular, monospace; color: #f0f1f4; }
+      .cinfo { font-size: 10.5px; color: #7d8494; }
+      .card.inuse .cinfo { color: #3ecf8e; }
+      .cuse {
+        all: unset; box-sizing: border-box; text-align: center; cursor: pointer;
+        padding: 5px 8px; border-radius: 6px; font-size: 11px; font-weight: 600;
+        background: #2a2e37; color: #e8e9ec; border: 1px solid #363b46;
+      }
+      .cuse:hover:not(:disabled) { background: #333844; }
+      .cuse:disabled { opacity: .5; cursor: default; }
 
       /* --- settings panel (gear button in the bar) ------------------------ */
       .gear {
@@ -276,6 +292,7 @@
         <button class="snap" aria-pressed="false"><span class="snapdot"></span><span class="snaptext">SNAP TO PLAYER</span></button>
         <button class="send" disabled>Send to deck</button>
         <div class="status"></div>
+        <div class="cards" hidden></div>
       </div>
     </div>
     <div class="panel settings" hidden>
@@ -299,6 +316,7 @@
     </div>
   `;
 
+  host.style.display = "none";   // until the popup's switch is read
   document.documentElement.appendChild(host);
 
   const el = {
@@ -319,6 +337,7 @@
     snap: root.querySelector(".snap"),
     snaptext: root.querySelector(".snaptext"),
     status: root.querySelector(".status"),
+    cards: root.querySelector(".cards"),
     gear: root.querySelector(".gear"),
     settings: root.querySelector(".panel.settings"),
     sfields: root.querySelector(".sfields"),
@@ -698,7 +717,8 @@
     } else {
       el.ssave.disabled = false;
       sectionOrder(schema).forEach((section) => {
-        const fields = schema.filter((field) => field.section === section.key);
+        // A hidden field is set elsewhere (card_root: the card list), not typed.
+        const fields = schema.filter((field) => field.section === section.key && !field.hidden);
         if (!fields.length) return;
         const head = document.createElement("div");
         head.className = section.collapsible ? "ssec toggle" : "ssec";
@@ -1156,6 +1176,87 @@
     if (done) setStatus(el.status.textContent, "ok");
   });
 
+  // --- card list ----------------------------------------------------------
+
+  // The cards the bridge can see, shown when the card needs the user: none is
+  // set up, or several are and none is chosen, or a choice between several
+  // set-up cards. Hidden while USB carries the samples.
+  function gib(bytes) {
+    return `${(bytes / 2 ** 30).toFixed(1)} GB`;
+  }
+
+  function cardInfo(card) {
+    const size = card.size_bytes ? gib(card.size_bytes) : "";
+    const state = card.in_use ? "in use"
+      : !card.writable ? "read-only: check the lock switch"
+      : card.sk ? "Spotykach card" : "no SK folder";
+    return size ? `${size} \u00b7 ${state}` : state;
+  }
+
+  function renderCards(list) {
+    el.cards.textContent = "";
+    el.cards.hidden = !list || !list.length;
+    if (el.cards.hidden) return;
+    list.forEach((card) => {
+      const row = document.createElement("div");
+      row.className = card.in_use ? "card inuse" : "card";
+      const name = document.createElement("div");
+      name.className = "cname";
+      name.textContent = card.label ? `${card.root}  ${card.label}` : card.root;
+      const info = document.createElement("div");
+      info.className = "cinfo";
+      info.textContent = cardInfo(card);
+      row.append(name, info);
+      let action = null;
+      if (!card.in_use && card.writable && card.sk) {
+        action = { type: "cardUse", label: "Use this card",
+                   title: `samples go to ${card.root}` };
+      } else if (!card.in_use && card.writable) {
+        action = { type: "cardSetup", label: "Set up as Spotykach card",
+                   title: `creates an empty SK folder on ${card.root} and sends samples there` };
+      }
+      if (action) {
+        const button = document.createElement("button");
+        button.className = "cuse";
+        button.textContent = action.label;
+        button.title = action.title;
+        button.addEventListener("click", () => chooseCard(action.type, card.root, button));
+        row.append(button);
+      }
+      el.cards.append(row);
+    });
+  }
+
+  async function syncCards(status) {
+    if (!status || !status.ok || status.transport === "usb") {
+      renderCards(null);
+      return;
+    }
+    const reply = await ask({ type: "cards" });
+    if (!reply.ok) {          // an older bridge has no /cards: no list
+      renderCards(null);
+      return;
+    }
+    const list = reply.cards || [];
+    const setUp = list.filter((card) => card.sk).length;
+    renderCards(status.ready && setUp < 2 ? null : list);
+  }
+
+  async function chooseCard(type, cardRoot, button) {
+    button.disabled = true;
+    const reply = await ask({ type, root: cardRoot });
+    if (!reply.ok) {
+      button.disabled = false;
+      setStatus(reply.error || "the bridge could not use that card", "err");
+      return;
+    }
+    ui.notReadyText = null;
+    setStatus(type === "cardSetup"
+      ? `${cardRoot} is set up: samples go there`
+      : `samples go to ${cardRoot}`, "ok");
+    refreshStatus();
+  }
+
   // --- drag + persist -----------------------------------------------------
 
   function persist() {
@@ -1241,7 +1342,7 @@
     countdown.disarm();
     render();
     setStatus("");
-    refreshStatus();
+    if (ui.shown) refreshStatus();
   }
 
   document.addEventListener("yt-navigate-finish", onNavigate, true);
@@ -1267,9 +1368,11 @@
     try {
       const status = await ask({ type: "status" });
       if (status.offline) {
+        renderCards(null);
         showOffline(status.error);
         return;
       }
+      await syncCards(status);
       if (!status.ok) {
         showNotReady(status.error || "bridge could not check the instrument");
         return;
@@ -1291,6 +1394,23 @@
     }
   }
 
+  // The toolbar popup's "Show the panel on video pages" switch. Hidden, the
+  // panel stays loaded but stops asking the bridge, and comes back at once on
+  // every open tab when the switch is turned on again.
+  function applyShown(shown) {
+    ui.shown = shown !== false;
+    host.style.display = ui.shown ? "" : "none";
+    if (ui.shown) refreshStatus();
+  }
+
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes.spottytubeShow && alive()) {
+        applyShown(changes.spottytubeShow.newValue);
+      }
+    });
+  } catch { /* extension reloaded: teardown() follows */ }
+
   // Shown in the bar so a browser still running an older copy is obvious at a
   // glance after an update; reload the extension to pick up new code.
   try {
@@ -1301,7 +1421,8 @@
 
   // Restore saved UI state and cached settings, then check the bridge once.
   try {
-    chrome.storage.local.get(["spottytube", "spottytubeSettings"], (saved) => {
+    chrome.storage.local.get(["spottytube", "spottytubeSettings", "spottytubeShow"], (saved) => {
+      applyShown(saved && saved.spottytubeShow);
       const s = saved && saved.spottytube;
       if (s) {
         ui.collapsed = Boolean(s.collapsed);
@@ -1318,6 +1439,7 @@
       syncSettings();   // silently pick up changes made elsewhere
     });
   } catch {
+    applyShown(true);
     render();
   }
 
@@ -1327,11 +1449,10 @@
   // The countdown needs a tick finer than its 500 ms flash phase; 200 ms keeps
   // both the seconds readout and the blink honest without burning the page.
   cdTimer = setInterval(tickCountdown, COUNTDOWN_MS);
-  refreshStatus();
   // The Spotykach drops out of transfer mode on its own, so re-check even when
   // the page does nothing; the dot has to go red on its own too.
   statusTimer = setInterval(() => {
-    if (alive()) refreshStatus();
-    else teardown();
+    if (!alive()) teardown();
+    else if (ui.shown) refreshStatus();
   }, 20000);
 })();

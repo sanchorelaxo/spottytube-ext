@@ -207,6 +207,12 @@ pipeline needs no change).
 - Green dot: the bridge is up and something can take a sample. Red dot: the
   bridge is down, or neither USB nor a card is available (the Send button is
   disabled). It re-checks every 20 s.
+- **Card list**, under the status line when the card needs you: the FAT
+  drives the bridge can see, with size and state. A drive without an `SK`
+  folder gets **Set up as Spotykach card**, which creates the empty folder and
+  sends samples there. With two set-up cards in readers, nothing is written
+  until you press **Use this card** on one; the choice is remembered
+  (`card_root`). Hidden while USB carries the samples.
 - **Gear button** opens the settings panel: every setting from
   `tools/settings.py` rendered from the schema the bridge serves (labels,
   controls, ranges, hover help). Save validates, stores, applies without a
@@ -218,6 +224,17 @@ pipeline needs no change).
   waits for the service to come back and re-syncs, showing the new version.
 - Drag the title bar to move it; position, save mode, collapsed state, speed
   and snap persist.
+
+The **toolbar button** opens a small popup. **Show the panel on video pages**
+hides or shows the panel on every open tab at once; a hidden panel stops
+asking the bridge. Below it the popup says whether the bridge runs and where
+samples go. **Restart** is the gear panel's restart (exit 70, back within a
+few seconds on the code on disk). **Stop** stops it until the next sign-in to
+the computer (not the browser): it exits 0, which neither systemd's
+`Restart=on-failure` nor the Windows supervisor restarts. Once stopped, the
+popup says how to start it again (`install-windows.cmd`, or
+`./install-linux.sh` / `systemctl --user start spottytube-bridge`). There is
+no Start button: an extension can't start a program.
 
 Times are whole seconds; `sample_tool` parses `SS`, `MM:SS` or `HH:MM:SS`.
 The 42 s ceiling applies to what gets STORED, not to the range you pick:
@@ -347,6 +364,10 @@ means "use the built-in default".
 - `cache_dir` (`""`) — where downloads and cut segments are cached; empty uses
   `~/.hermes/cache/spotykach`. Suggested: point it at a bigger disk if you
   sample long sources; existing cache files are not moved.
+- `card_root` (`""`) — the card samples go to when more than one card with an
+  `SK` folder is in a reader. Not in the gear panel: it is set by choosing a
+  card in the panel's card list. Empty, or naming a card that is not in, uses
+  the only card with an `SK` folder.
 
 ### Advanced
 
@@ -522,12 +543,18 @@ silence.
     GET  /health        {"ok":true,"version":"0.2.0","tool_present":true,"card":"/media/...","pending_jobs":0}
     GET  /status        {"ok":true,"ready":true,"transport":"usb","usb":{...},"card":{...}}
     GET  /card          runs `sample_tool.py --check-card`
+    GET  /cards         {"ok":true,"cards":[{"root","label","size_bytes","free_bytes",
+                        "sk","writable","in_use"}],"using":"E:\\","chosen":null}
+    POST /cards/use     {"root"} -> remembers that card (must be listed, with SK/)
+    POST /cards/setup   {"root"} -> creates SK/ on a listed, writable card and uses it
     GET  /settings      {"ok":true,"settings":{...},"schema":[...],"sections":[...]}
     POST /settings      partial or full values -> validated, stored, hot-applied
                         {"ok":true,"settings":{...},"card_config":...,"restart_needed":false}
     POST /restart       answers {"ok":true,"restarting":true}, then exits 70 so
                         systemd's Restart=on-failure reloads the code on disk;
                         409 when not running under systemd (manual run)
+    POST /stop          answers {"ok":true,"stopping":true}, then exits 0, which
+                        nothing restarts; 409 while a sample is being made
     POST /sample        {"url","start","end"} -> 202 {"job_id"}
                         optional: "mode" ("bump"|"append"), "speed",
                         "source" ("generic"|"youtube"), "transport"
@@ -552,18 +579,18 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 395 python tests
+    python3 -m unittest discover -s tests -t . -v       # 427 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
-                tests/test_widget_wiring.mjs            # 82 widget tests
+                tests/test_widget_wiring.mjs            # 93 widget tests
 
 `-t .` matters: without it the modules import top-level and `tests/__init__.py`
 never runs, so the suite reads your real settings file instead of the pinned
 temp path. Test modules import as `tests.test_x` on purpose.
 
-On Windows the command is `python`, not `python3`, and 26 tests skip
+On Windows the command is `python`, not `python3`, and 30 tests skip
 themselves: the bash installer tests, the `chmod 000` tests (Windows cannot
-lock a folder that way) and the pty test. `.github/workflows/tests.yml` runs
+lock a folder that way), the pty test and a few Linux-only checks. `.github/workflows/tests.yml` runs
 both suites on Ubuntu and on Windows for every push and pull request.
 
 - `tests/test_audio_chain.py` — 66 tests: the pure `-af` filter builder
@@ -602,8 +629,15 @@ both suites on Ubuntu and on Windows for every push and pull request.
   file under `tools/rnnoise_models/`, the picker offers the empty default
   first and every voice after it, a blank value stays blank, and a value that
   is not a bundled name is passed through untouched rather than rewritten.
-- `tests/test_bridge.py` — 49 tests, real HTTP against `tests/stub_tool.py`, so
-  nothing downloads or touches a card.
+- `tests/test_bridge.py` — 58 tests, real HTTP against `tests/stub_tool.py`, so
+  nothing downloads or touches a card. The card endpoints run against
+  folders standing in for drives: setup creates `SK` only on a listed,
+  writable card, and `/stop` exits 0 but not while a sample is being made.
+- `tests/test_cards.py` — 16 tests: which card a sample goes to
+  (`tools/cards.py`). The only set-up card is used; with two and no choice
+  none is, so nothing lands on the wrong card; a chosen card that is out
+  falls back to the only one; and the panel's list leaves out a system FAT
+  mount with nothing to offer.
 - `tests/test_settings.py` — 48 tests: every schema field carries hover help
   and its constraints, a missing/corrupt/partial file degrades to defaults per
   key, validation enforces select choices, number ranges and cross-field rules
@@ -618,7 +652,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   scan that walked nothing fails instead of passing forever, plus a tree
   walk that fails on `package.json`, `node_modules/` or a `jsdom` reference
   so the node harness stays plain `node --test`.
-- `tests/test_sample_tool.py` — 129 tests: time parsing, generic source ids,
+- `tests/test_sample_tool.py` — 136 tests: time parsing, generic source ids,
   transport choice, and placement on the tape chain against a real directory
   tree (bump cascades across tapes, append finds the first free slot, only a
   full Y/6 archives to the card root, read-back check, partial tapes), plus
@@ -675,8 +709,11 @@ both suites on Ubuntu and on Windows for every push and pull request.
   out-point on elapse, flash classes, teardown), the settings panel (row
   labels bound to controls, a select with no stored value falling back to the
   schema's `default`, collapsible sections, an expanded group scrolling
-  with the scrollbar hidden, pinned footer, viewport clamp) and the restart
-  flow (worker posts `/restart`, waits for health, re-syncs).
+  with the scrollbar hidden, pinned footer, viewport clamp, hidden fields
+  left out), the restart flow (worker posts `/restart`, waits for health,
+  re-syncs), the card list (the shipped `renderCards` offers Use or Set up
+  per row) and the toolbar popup (one storage key for the show switch,
+  `/stop`, how to start again, no bridge text through `innerHTML`).
 
 Nothing touches the network. The ffmpeg conversion tests skip themselves only
 when ffmpeg is not on the machine; the rest always runs.
@@ -729,10 +766,12 @@ if the source is audible there, the fault is the cut filters. This is how the
     tools/sk_usb.py                USB transport (raw termios + amidi, stdlib, Linux only)
     tools/sk_install.py            transport contract + tape-chain placement
     tools/volumes.py               FAT volume scan + free space (/proc/mounts, Windows drive letters)
+    tools/cards.py                 which card a sample goes to; the panel's card list
     tools/wav_builder.py           vendored float32 writer (Spotykach skill repo)
     extension/manifest.json        MV3 content script
     extension/background.js        all fetches to the bridge happen here
     extension/content.js           the widget (shadow DOM, no page CSS leaks)
+    extension/popup.html, popup.js toolbar popup: show switch, bridge status, Stop
     extension/selection.js         start/end state machine + countdown (tested in node)
     extension/speed.js             playback-rate model (tested in node)
     tests/                         bridge, tool, settings and widget tests

@@ -100,13 +100,26 @@ def _kernel32():
     return k
 
 
+def label(root):
+    """The volume's name as File Explorer shows it, or ``""``.
+
+    On Linux the mount point is named after the label (/media/you/SPOTYKACH),
+    so its last part stands in.
+    """
+    if os.name == "nt":
+        info = _windows_volume(root)
+        return info[2] if info else ""
+    return Path(root).name
+
+
 def _windows_volume(path):
-    """``(file system, read-only)`` of the volume holding ``path``, or None."""
+    """``(file system, read-only, label)`` of the volume holding ``path``, or None."""
     import ctypes
     from ctypes import wintypes
 
     k = _kernel32()
     mount = ctypes.create_unicode_buffer(261)
+    name = ctypes.create_unicode_buffer(261)
     fs_name = ctypes.create_unicode_buffer(261)
     flags = wintypes.DWORD()
     previous = wintypes.DWORD()
@@ -116,13 +129,14 @@ def _windows_volume(path):
     try:
         if not k.GetVolumePathNameW(str(path), mount, len(mount)):
             return None
-        if not k.GetVolumeInformationW(mount.value, None, 0, None, None,
-                                       ctypes.byref(flags), fs_name,
+        if not k.GetVolumeInformationW(mount.value, name, len(name), None,
+                                       None, ctypes.byref(flags), fs_name,
                                        len(fs_name)):
             return None
     finally:
         k.SetThreadErrorMode(previous.value, None)
-    return fs_name.value, bool(flags.value & _FILE_READ_ONLY_VOLUME)
+    return (fs_name.value, bool(flags.value & _FILE_READ_ONLY_VOLUME),
+            name.value)
 
 
 def _windows_fat_roots():

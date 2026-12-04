@@ -69,6 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audio_chain as ac  # noqa: E402
 import beat_slice as bs  # noqa: E402
+import cards  # noqa: E402
 import sk_install  # noqa: E402
 import settings as st_settings  # noqa: E402
 import volumes  # noqa: E402
@@ -422,21 +423,16 @@ def _mounted_fat_roots():
 
 
 def find_card(roots=None):
-    """Return the first root that looks like a Spotykach card (has SK/).
+    """Return the Spotykach card to write to (a root with SK/), or None.
 
+    The card chosen in the panel when it is in; else the only card with SK/;
+    else None, also when several have one and none is chosen (cards.pick).
     Probes are guarded: system vfat mounts such as /recovery are unreadable for
     a normal user, and one PermissionError must not abort the scan.
     """
     if roots is None:
         roots = _mounted_fat_roots()
-    for root in roots:
-        root = Path(root)
-        try:
-            if (root / "SK").is_dir():
-                return root
-        except OSError:
-            continue
-    return None
+    return cards.pick(roots)
 
 
 def _unmounted_fat_devices():
@@ -570,6 +566,13 @@ def require_card(card=None, search_roots=None):
 
     seen = [Path(r) for r in (search_roots if search_roots is not None
                               else _mounted_fat_roots())]
+    several = cards.several(seen)
+    if several:
+        raise CardNotFound(
+            f"{len(several)} Spotykach cards are in "
+            f"({', '.join(str(p) for p in several)}): choose one in the "
+            "panel's card list, or point --card at it."
+        )
     if seen:
         raise CardNotFound(
             "a card-like volume is present but none has an SK/ folder "
@@ -1101,7 +1104,15 @@ def status_report(card=None, search_roots=None):
     elif root is not None:
         report["card"]["detail"] = f"{root} has no SK/ folder"
     else:
-        report["card"]["detail"] = "no card mounted"
+        try:
+            several = cards.several(search_roots if search_roots is not None
+                                    else _mounted_fat_roots())
+        except Exception:                            # noqa: BLE001
+            several = []
+        report["card"]["detail"] = (
+            f"{len(several)} cards with an SK folder; none chosen" if several
+            else "no card mounted")
+        report["card"]["several"] = [str(p) for p in several]
 
     if report["usb"]["present"]:
         report["transport"] = "usb"
@@ -1116,21 +1127,35 @@ def status_report(card=None, search_roots=None):
 
 
 def not_ready_hint(report, roots=None):
-    """The panel's not-ready line where the card is the only way in, else None.
+    """The panel's not-ready line when the card needs the user, else None.
 
+    Several cards with SK/ and none chosen: on every system, since writing to
+    the wrong one is worse than asking; the panel lists them below the line.
     Without USB transfer (Windows for now) the panel's default "connect usb or
     insert the card" points half at a dead end, so this names the card fix. The
     scan lists removable drives only there, so a drive without SK/ is worth
-    naming: a freshly formatted card has none until the Spotykach saves to it.
+    naming: a freshly formatted card has none until the Spotykach saves to it,
+    and the panel offers to create it.
     """
-    if report["ready"] or sk_install.sk_usb.SUPPORTED:
+    if report["ready"]:
         return None
     card = report["card"]
+    if card.get("several"):
+        return (f"{len(card['several'])} Spotykach cards are in: choose the "
+                "one to use below")
+    if sk_install.sk_usb.SUPPORTED:
+        return None
     if card["present"]:
         return f"the card in {card['root']} is read-only: check its lock switch"
     roots = list(_mounted_fat_roots() if roots is None else roots)
+    for root in roots:
+        # Only a card that can take the folder gets the button, so only that
+        # one is worth sending the user to.
+        if volumes.space(root)[1]:
+            return (f"{root} has no SK folder: if it is the Spotykach's card, "
+                    "choose \"Set up as Spotykach card\" below")
     if roots:
-        return f"{roots[0]} has no SK folder: create one if this is the Spotykach's card"
+        return f"the card in {roots[0]} is read-only: check its lock switch"
     return "no card found: put the Spotykach's SD card in a card reader"
 
 

@@ -423,9 +423,25 @@ class TestNotReadyHint(unittest.TestCase):
 
     MISSING = {"ready": False, "card": {"present": False}}
 
-    def hint(self, report, roots=(), usb=False):
-        with mock.patch.object(sk_install.sk_usb, "SUPPORTED", usb):
+    def hint(self, report, roots=(), usb=False, locked=()):
+        def space(root):
+            return (0, False) if root in locked else (1 << 30, True)
+        with mock.patch.object(sk_install.sk_usb, "SUPPORTED", usb), \
+             mock.patch.object(sample_tool.volumes, "space", side_effect=space):
             return sample_tool.not_ready_hint(report, roots=list(roots))
+
+    def test_a_locked_drive_without_sk_is_not_sent_to_the_set_up_button(self):
+        # The panel shows no button for it, so the line must not ask for one.
+        locked = Path("D:/")
+        hint = self.hint(self.MISSING, roots=[locked], locked=[locked])
+        self.assertIn("lock switch", hint)
+        self.assertNotIn("Set up", hint)
+
+    def test_the_drive_that_can_be_set_up_is_the_one_named(self):
+        locked, blank = Path("D:/"), Path("E:/")
+        hint = self.hint(self.MISSING, roots=[locked, blank], locked=[locked])
+        self.assertIn(str(blank), hint)
+        self.assertIn("Set up as Spotykach card", hint)
 
     def test_where_usb_works_the_panel_keeps_its_own_text(self):
         self.assertIsNone(self.hint(self.MISSING, usb=True))
@@ -453,6 +469,54 @@ class TestNotReadyHint(unittest.TestCase):
              mock.patch.object(sample_tool, "_mounted_fat_roots", return_value=[]):
             report = sample_tool.status_report()
         self.assertIn("card reader", report["hint"])
+
+    def test_a_drive_without_sk_points_at_the_set_up_button(self):
+        hint = self.hint(self.MISSING, roots=[Path("E:/")])
+        self.assertIn("Set up as Spotykach card", hint)
+
+    def test_several_cards_ask_for_a_choice_even_where_usb_works(self):
+        report = {"ready": False, "card": {"present": False,
+                                           "several": ["E:\\", "F:\\"]}}
+        for usb in (False, True):
+            with self.subTest(usb=usb):
+                self.assertIn("2 Spotykach cards", self.hint(report, usb=usb))
+
+
+class TestSeveralCards(unittest.TestCase):
+    """Two cards with SK/ and none chosen: nothing is written until one is."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.roots = []
+        for name in ("E", "F"):
+            (self.tmp / name / "SK").mkdir(parents=True)
+            self.roots.append(self.tmp / name)
+        patch = mock.patch.dict(os.environ, {
+            "SPOTTYTUBE_SETTINGS": str(self.tmp / "settings.json")})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_require_card_asks_for_a_choice(self):
+        with self.assertRaises(sample_tool.CardNotFound) as caught:
+            sample_tool.require_card(search_roots=self.roots)
+        self.assertIn("2 Spotykach cards", str(caught.exception))
+        self.assertIn("card list", str(caught.exception))
+
+    def test_status_names_both_and_is_not_ready(self):
+        with mock.patch.object(sk_install.sk_usb, "SUPPORTED", False), \
+             mock.patch.object(sk_install.sk_usb, "find_serial_port", return_value=None), \
+             mock.patch.object(sk_install.sk_usb, "find_midi_port", return_value=None):
+            report = sample_tool.status_report(search_roots=self.roots)
+        self.assertFalse(report["ready"])
+        self.assertEqual(report["card"]["several"], [str(r) for r in self.roots])
+        self.assertIn("choose", report["hint"])
+
+    def test_the_chosen_card_is_the_one_written_to(self):
+        (self.tmp / "settings.json").write_text(
+            json.dumps({"card_root": str(self.roots[1])}))
+        self.assertEqual(sample_tool.require_card(search_roots=self.roots),
+                         self.roots[1])
 
 
 class TestBuildSample(CardFixture):

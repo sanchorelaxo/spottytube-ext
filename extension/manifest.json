@@ -13,7 +13,8 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "SpottyTube controls appear on supported video pages"
+    "default_title": "SpottyTube",
+    "default_popup": "popup.html"
   },
   "content_scripts": [
     {

@@ -11,6 +11,10 @@ can hand a time range to the Spotykach.
     GET  /jobs/<id>                              -> job state, result, output
     GET  /status                                 -> which transports work now
     GET  /card                                   -> `sample_tool.py --check-card`
+    GET  /cards                                  -> the cards the panel can offer
+    POST /cards/use    {"root"}                  -> remember that card
+    POST /cards/setup  {"root"}                  -> create its SK folder, use it
+    POST /stop                                   -> answer, then exit 0
     GET  /health                                 -> tool present, card visible
 
 ``source`` is a string option, not an assumption: the request may say
@@ -57,6 +61,7 @@ DEFAULT_TOOL = PROJECT_ROOT / "tools" / "sample_tool.py"
 # The settings schema is the single source of truth shared with the tool and
 # the widget; wav_builder writes SK/config.txt for the device-scope keys.
 sys.path.insert(0, str(PROJECT_ROOT / "tools"))
+import cards  # noqa: E402
 import settings as app_settings  # noqa: E402
 import volumes  # noqa: E402
 import wav_builder as wav_builder_lib  # noqa: E402
@@ -108,20 +113,21 @@ def parse_time(value):
     return float(hours * 3600 + minutes * 60 + seconds)
 
 
+def card_roots():
+    """The FAT volumes to look for a card on; tests swap this out."""
+    return volumes.fat_roots()
+
+
 def visible_card(mounts_path=None):
-    """First mounted vfat/exfat volume that holds an SK/ folder.
+    """The card a sample goes to (cards.pick), as a string, or None.
 
     ``mounts_path`` stands in for /proc/mounts (tests). Every probe is
     guarded: a system vfat mount such as /recovery can be unreadable, and one
     PermissionError must not kill the scan (or the daemon).
     """
-    for root in volumes.fat_roots(mounts_path):
-        try:
-            if (root / "SK").is_dir():
-                return str(root)
-        except OSError:
-            continue
-    return None
+    roots = volumes.fat_roots(mounts_path) if mounts_path else card_roots()
+    root = cards.pick(roots)
+    return str(root) if root is not None else None
 
 
 def run_tool(argv, timeout):
@@ -331,12 +337,17 @@ def restart_check_hint():
     return "systemctl --user status spottytube-bridge"
 
 
-def schedule_restart(exit_fn=None, delay=RESTART_DELAY):
-    """Exit with EXIT_RESTART after ``delay`` seconds; systemd brings us back."""
+def schedule_exit(code, exit_fn=None, delay=RESTART_DELAY):
+    """Exit with ``code`` after ``delay`` seconds, once the answer is out."""
     exit_fn = exit_fn or os._exit
-    timer = threading.Timer(delay, exit_fn, args=(EXIT_RESTART,))
+    timer = threading.Timer(delay, exit_fn, args=(code,))
     timer.daemon = True
     timer.start()
+
+
+def schedule_restart(exit_fn=None, delay=RESTART_DELAY):
+    """Exit with EXIT_RESTART after ``delay`` seconds; systemd brings us back."""
+    schedule_exit(EXIT_RESTART, exit_fn, delay)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -454,6 +465,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"ok": False, "error": str(error)})
             return
 
+        if path == "/cards":
+            self._send(200, {"ok": True, **cards.listing(card_roots())})
+            return
+
         if path.startswith("/jobs/"):
             job = self.bridge.store.get(path[len("/jobs/"):])
             if job is None:
@@ -486,6 +501,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route == "/restart":
             self._post_restart()
+            return
+        if route == "/stop":
+            self._post_stop()
+            return
+        if route in ("/cards/use", "/cards/setup"):
+            self._post_card(route.rsplit("/", 1)[1])
             return
         if route != "/sample":
             self._send(404, {"ok": False, "error": "not found"})
@@ -587,6 +608,63 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": True, "restarting": True, "version": VERSION,
                          "check": restart_check_hint()})
         schedule_restart()
+
+    def _post_stop(self):
+        """Stop the bridge until the next login: answer, then exit 0.
+
+        systemd's ``Restart=on-failure`` and bridge/supervisor.py both leave a
+        clean exit alone, so nothing starts it again. A sample being made is
+        not cut short: the stop is refused until the job queue is empty.
+        """
+        pending = self.bridge.store.pending()
+        if pending:
+            self._send(409, {"ok": False, "error":
+                             "a sample is being made; stop the bridge when "
+                             "it is saved"})
+            return
+        self._send(200, {"ok": True, "stopping": True})
+        schedule_exit(0)
+
+    def _post_card(self, action):
+        """Use a card from the panel's list, creating its SK folder first for setup.
+
+        Only a card the bridge found itself is accepted (cards.match), so a
+        request can't make the bridge create a folder anywhere else.
+        """
+        body, error = self._read_json()
+        if error:
+            self._send(400, {"ok": False, "error": error})
+            return
+        named = str((body or {}).get("root", "") if isinstance(body, dict) else "")
+        root = cards.match(named, card_roots()) if named else None
+        if root is None:
+            self._send(404, {"ok": False, "error":
+                             f"no card at {named or '(none named)'}: is it "
+                             "still in the reader?"})
+            return
+        if action == "setup" and not cards.has_sk(root):
+            _, writable = volumes.space(root)
+            if not writable:
+                self._send(409, {"ok": False, "error":
+                                 f"the card in {root} is read-only: check its "
+                                 "lock switch"})
+                return
+            try:
+                cards.set_up(root)
+            except OSError as failure:
+                self._send(500, {"ok": False, "error":
+                                 f"could not create SK on {root}: {failure}"})
+                return
+        if not cards.has_sk(root):
+            self._send(409, {"ok": False, "error": f"{root} has no SK folder"})
+            return
+        try:
+            cards.remember(root)
+        except (OSError, ValueError) as failure:
+            self._send(500, {"ok": False, "error":
+                             f"could not save the choice: {failure}"})
+            return
+        self._send(200, {"ok": True, **cards.listing(card_roots())})
 
 
 def apply_runtime_settings(bridge, cfg):

@@ -1,0 +1,199 @@
+// Toolbar popup: show or hide the panel, see whether the bridge runs,
+// restart or stop it.
+//
+// The switch is one key in chrome.storage.local that every open panel listens
+// to, so it applies at once on every tab. Stop asks the bridge to exit 0:
+// systemd's Restart=on-failure and the Windows supervisor both leave a clean
+// exit alone, so the bridge stays off until the user next signs in to the
+// computer (not the browser) or starts it again by hand. Restart is the gear
+// panel's restart: exit 70, which systemd and the supervisor do restart. No
+// Start button: an extension can't start a program, which is why the bridge
+// exists at all.
+
+const SHOW_KEY = "spottytubeShow";
+const STOP_WAIT_MS = 6000;
+const STOP_POLL_MS = 300;
+const RESTART_WAIT_MS = 15000;
+const RESTART_POLL_MS = 700;
+
+const $ = (selector) => document.querySelector(selector);
+const el = {
+  ver: $(".ver"),
+  show: $(".show"),
+  dot: $(".dot"),
+  state: $(".state"),
+  card: $(".card"),
+  actions: $(".actions"),
+  restart: $(".restart"),
+  stop: $(".stop"),
+  note: $(".note"),
+  start: $(".start")
+};
+
+function ask(message) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(message, (reply) => {
+      if (chrome.runtime.lastError) {
+        resolve({ ok: false, offline: true, error: chrome.runtime.lastError.message });
+      } else {
+        resolve(reply || { ok: false, error: "no reply from extension worker" });
+      }
+    });
+  });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function platform() {
+  try {
+    return (await chrome.runtime.getPlatformInfo()).os;
+  } catch {
+    return "linux";
+  }
+}
+
+// The bridge starts with the computer account, not the browser: the Windows
+// Run key or the systemd user service, both at sign-in.
+async function signIn() {
+  return await platform() === "win"
+    ? "sign in to Windows"
+    : "log in to your computer";
+}
+
+// Fixed text only: nothing from the bridge goes through innerHTML.
+async function startHelp() {
+  const again = `It also starts by itself the next time you ${await signIn()}.`;
+  if (await platform() === "win") {
+    return "To start it now, double-click <code>install-windows.cmd</code> in "
+      + "the SpottyTube folder. " + again;
+  }
+  return "To start it now, run <code>./install-linux.sh</code> in the "
+    + "SpottyTube folder, or <code>systemctl --user start spottytube-bridge</code>. "
+    + again;
+}
+
+function setDetail(node, text, error = false) {
+  node.textContent = text || "";
+  node.hidden = !text;
+  node.classList.toggle("err", error);
+}
+
+async function showStopped(state) {
+  el.dot.className = "dot off";
+  el.state.textContent = state;
+  setDetail(el.card, "");
+  setDetail(el.note, "");
+  el.actions.hidden = true;
+  el.start.innerHTML = await startHelp();
+  el.start.hidden = false;
+}
+
+async function showRunning(health) {
+  el.dot.className = "dot on";
+  el.state.textContent = `Bridge running (${health.version || "unknown version"})`;
+  el.start.hidden = true;
+  el.actions.hidden = false;
+  el.restart.disabled = false;
+  el.restart.textContent = "Restart";
+  el.stop.disabled = false;
+  el.stop.textContent = "Stop";
+  setDetail(el.note, `Stop keeps it off until the next time you ${await signIn()}.`);
+}
+
+function showCard(status) {
+  if (!status.ok) {
+    setDetail(el.card, status.error || "the bridge could not check the card", true);
+  } else if (status.ready && status.transport === "usb") {
+    setDetail(el.card, "Ready: the Spotykach is connected over USB.");
+  } else if (status.ready) {
+    setDetail(el.card, `Ready: samples go to the card in ${status.card.root}.`);
+  } else {
+    // The bridge writes its hints for the panel, where the card list sits
+    // below the line; here the list is on the video page instead.
+    const hint = (status.hint || "No card found: put the Spotykach's SD card in a card reader.")
+      .replace(/ below$/, " in the panel on a video page");
+    setDetail(el.card, hint, true);
+  }
+}
+
+async function refresh() {
+  const health = await ask({ type: "health" });
+  if (health.offline) {
+    await showStopped("Bridge not running");
+    return;
+  }
+  if (!health.ok) {
+    el.dot.className = "dot off";
+    el.state.textContent = "Bridge answered with an error";
+    setDetail(el.card, health.error, true);
+    return;
+  }
+  await showRunning(health);
+  showCard(await ask({ type: "status" }));
+}
+
+async function restartBridge() {
+  el.restart.disabled = true;
+  el.stop.disabled = true;
+  el.restart.textContent = "Restarting…";
+  const reply = await ask({ type: "restart" });
+  if (!reply.ok) {
+    el.restart.disabled = false;
+    el.stop.disabled = false;
+    el.restart.textContent = "Restart";
+    setDetail(el.note, reply.error || "the bridge did not restart", true);
+    return;
+  }
+  // Down for a moment while the supervisor or systemd starts it again.
+  const end = Date.now() + RESTART_WAIT_MS;
+  while (Date.now() < end) {
+    await sleep(RESTART_POLL_MS);
+    if ((await ask({ type: "health" })).ok) {
+      await refresh();
+      setDetail(el.note, "Restarted.");
+      return;
+    }
+  }
+  await refresh();
+  setDetail(el.note, "The bridge did not come back within 15 s. Check: "
+    + (reply.check || "systemctl --user status spottytube-bridge"), true);
+}
+
+async function stopBridge() {
+  el.stop.disabled = true;
+  el.restart.disabled = true;
+  el.stop.textContent = "Stopping…";
+  const reply = await ask({ type: "stop" });
+  if (!reply.ok) {
+    el.stop.disabled = false;
+    el.restart.disabled = false;
+    el.stop.textContent = "Stop";
+    setDetail(el.note, reply.error || "the bridge did not stop", true);
+    return;
+  }
+  const end = Date.now() + STOP_WAIT_MS;
+  while (Date.now() < end) {
+    await sleep(STOP_POLL_MS);
+    if ((await ask({ type: "health" })).offline) {
+      await showStopped("Bridge stopped");
+      return;
+    }
+  }
+  await refresh();
+  setDetail(el.note, "The bridge still answers: something started it again.", true);
+}
+
+el.ver.textContent = "v" + chrome.runtime.getManifest().version;
+
+chrome.storage.local.get([SHOW_KEY], (saved) => {
+  el.show.checked = saved[SHOW_KEY] !== false;
+});
+el.show.addEventListener("change", () => {
+  chrome.storage.local.set({ [SHOW_KEY]: el.show.checked }, () => {
+    void chrome.runtime.lastError;
+  });
+});
+el.stop.addEventListener("click", stopBridge);
+el.restart.addEventListener("click", restartBridge);
+
+refresh();

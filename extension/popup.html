@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SpottyTube</title>
+  <style>
+    body {
+      margin: 0; width: 288px; background: #16181d; color: #e8e9ec;
+      font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    header {
+      display: flex; align-items: baseline; gap: 8px;
+      padding: 10px 12px; background: #1c1f26; border-bottom: 1px solid #262a33;
+    }
+    .name { font-weight: 600; letter-spacing: .02em; }
+    .ver { font-size: 10px; opacity: .45; }
+    section { padding: 10px 12px; display: grid; gap: 8px; }
+    section + section { border-top: 1px solid #262a33; }
+    .switch { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+    .switch input { width: 16px; height: 16px; margin: 0; accent-color: #3ecf8e; cursor: pointer; }
+    .row { display: flex; align-items: center; gap: 8px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #6b7280; flex: none; }
+    .dot.on { background: #3ecf8e; box-shadow: 0 0 6px #3ecf8e88; }
+    .dot.off { background: #e5484d; }
+    .detail { font-size: 11.5px; color: #98a0b0; white-space: pre-wrap; word-break: break-word; }
+    .detail.err { color: #ff8a8a; }
+    .detail code {
+      font: 11px ui-monospace, SFMono-Regular, monospace; color: #e8e9ec;
+      background: #0f1115; border: 1px solid #262a33; border-radius: 4px; padding: 0 3px;
+    }
+    button {
+      all: unset; box-sizing: border-box; width: 100%; text-align: center; cursor: pointer;
+      padding: 8px; border-radius: 8px; font-weight: 600; font-size: 12px;
+      background: #2a2e37; color: #e8e9ec; border: 1px solid #363b46;
+    }
+    button:hover:not(:disabled) { background: #333844; }
+    button:disabled { opacity: .5; cursor: default; }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="name">SpottyTube</span>
+    <span class="ver"></span>
+  </header>
+  <section>
+    <label class="switch">
+      <input type="checkbox" class="show" checked>
+      <span>Show the panel on video pages</span>
+    </label>
+  </section>
+  <section>
+    <div class="row">
+      <span class="dot"></span>
+      <span class="state">Checking the bridge&hellip;</span>
+    </div>
+    <div class="detail card"></div>
+    <div class="actions" hidden>
+      <button class="restart" title="stop the bridge and start it again on the files now on disk">Restart</button>
+      <button class="stop" title="stop the bridge until the next sign-in">Stop</button>
+    </div>
+    <div class="detail note" hidden></div>
+    <div class="detail start" hidden></div>
+  </section>
+  <script src="popup.js"></script>
+</body>
+</html>
