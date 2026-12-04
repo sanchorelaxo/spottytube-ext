@@ -478,14 +478,33 @@ class TestRestart(ServerCase):
     def setUp(self):
         super().setUp()
         os.environ.pop("INVOCATION_ID", None)
+        os.environ.pop("SPOTTYTUBE_SUPERVISED", None)
 
     def tearDown(self):
         os.environ.pop("INVOCATION_ID", None)
+        os.environ.pop("SPOTTYTUBE_SUPERVISED", None)
         super().tearDown()
 
     def test_under_systemd_is_true_only_with_an_invocation_id(self):
         self.assertTrue(bridge.under_systemd({"INVOCATION_ID": "abc"}))
         self.assertFalse(bridge.under_systemd({}))
+
+    def test_supervised_by_systemd_or_the_windows_supervisor(self):
+        self.assertTrue(bridge.supervised({"INVOCATION_ID": "abc"}))
+        self.assertTrue(bridge.supervised({"SPOTTYTUBE_SUPERVISED": "1"}))
+        self.assertFalse(bridge.supervised({}))
+
+    def test_under_the_supervisor_it_answers_ok_and_says_where_to_look(self):
+        os.environ["SPOTTYTUBE_SUPERVISED"] = "1"
+        original = bridge.schedule_restart
+        bridge.schedule_restart = lambda *a, **kw: None
+        try:
+            status, body, _ = self.request("/restart", "POST")
+        finally:
+            bridge.schedule_restart = original
+        self.assertEqual(status, 200)
+        self.assertTrue(body["restarting"])
+        self.assertEqual(body["check"], bridge.restart_check_hint())
 
     def test_the_restart_exit_code_is_nonzero_so_on_failure_picks_it_up(self):
         self.assertNotEqual(bridge.EXIT_RESTART, 0)
@@ -500,7 +519,7 @@ class TestRestart(ServerCase):
         status, body, _ = self.request("/restart", "POST")
         self.assertEqual(status, 409)
         self.assertFalse(body["ok"])
-        self.assertIn("systemd", body["error"])
+        self.assertIn("Ctrl+C" if os.name == "nt" else "systemd", body["error"])
         status, body, _ = self.request("/health")
         self.assertEqual(status, 200, "the server must survive a refused restart")
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Which Chromium browsers are installed, and what the installer says about them.
 #
-# Sourced by install.sh. Chrome, Brave and Chromium all run the same Manifest V3
+# Sourced by install-linux.sh. Chrome, Brave and Chromium all run the same Manifest V3
 # extension, so the only per-browser work is: name it correctly, open the right
 # extensions page, and grant a Flatpak sandbox access to this folder.
 #
@@ -113,7 +113,7 @@ filter_browsers() {
     done
 }
 
-# True when at least one browser matches the request. install.sh uses this to
+# True when at least one browser matches the request. install-linux.sh uses this to
 # say "no Chrome on PATH" out loud rather than installing silently and leaving
 # the user to wonder why nothing changed.
 has_browsers() {

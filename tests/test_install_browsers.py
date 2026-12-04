@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Installer tests: which browsers exist, and which one the installer targets.
 
-install.sh installs the bridge once and then has to talk to whichever Chromium
+install-linux.sh installs the bridge once and then has to talk to whichever Chromium
 browser the user actually runs: native, Flatpak or snap, Chrome, Brave or
 Chromium. Detection lives in installers/browsers.sh so it can be exercised
 without a browser on the machine and without root.
@@ -24,15 +24,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BROWSERS = ROOT / "installers" / "browsers.sh"
-INSTALL = ROOT / "install.sh"
-INSTALL_CHROME = ROOT / "install-chrome.sh"
+INSTALL = ROOT / "install-linux.sh"
+INSTALL_CHROME = ROOT / "installers" / "install-chrome.sh"
 
 # Resolved once: the shell under test runs with PATH pointing at a stub
 # directory, so "bash" would not be findable from inside the child.
 BASH = shutil.which("bash") or "/bin/bash"
 
 
-@unittest.skipIf(os.name == "nt", "install.sh is the Linux installer")
+@unittest.skipIf(os.name == "nt", "install-linux.sh is the Linux installer")
 class BrowserCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -200,7 +200,7 @@ class BrowserCase(unittest.TestCase):
         result = subprocess.run([BASH, str(INSTALL_CHROME), "--help"],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("install.sh", result.stdout)
+        self.assertIn("install-linux.sh", result.stdout)
         self.assertIn("chrome", result.stdout.lower())
 
     def test_installer_documents_the_browser_flag(self):

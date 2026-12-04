@@ -22,13 +22,40 @@ Nothing else about the run depends on where the media came from.
 Delivery prefers USB. If no Spotykach answers over USB, a mounted card is used
 instead. The widget shows a red dot when neither is possible.
 
+## Quick install
+
+1. Download the latest version: on the
+   [releases page](https://github.com/sanchorelaxo/spottytube-ext/releases/latest),
+   click "Source code (zip)". Unzip it into a folder that can stay put, such as
+   Documents.
+2. Run the installer for your computer:
+   - Windows: double-click `install-windows.cmd`. It downloads only what is
+     missing: Python (about 30 MB), ffmpeg (about 250 MB) and yt-dlp (about
+     25 MB). The first time can take a few minutes. `uninstall-windows.cmd`
+     removes it all again.
+   - Linux: open a terminal in the folder and type `./install-linux.sh`.
+     [INSTALL](INSTALL) lists what to install first.
+3. Add the extension to Chrome or Brave: open `chrome://extensions`, turn on
+   Developer mode, click Load unpacked and pick the `extension` folder.
+4. Open a video. A small SpottyTube panel appears; a green dot means it is
+   ready to sample.
+
+Optional: [aubio](https://aubio.org/) finds a sample's beats, so the panel can
+cut it on the beat. The installers don't add it. On Linux, install it with
+`sudo apt install aubio-tools`. aubio's Windows download doesn't include the
+command SpottyTube uses yet, so on Windows samples go through uncut with a warning.
+Turning off "Slice to auto-detected BPM" in the panel's settings hides it.
+
+Every step explained, and what to do when something goes wrong:
+[INSTALL](INSTALL).
+
 ## Install
 
 Novices: read [INSTALL](INSTALL), which walks through it step by step.
 
     cd ~/Documents/git/spottytube-ext
-    ./install.sh                     every Chrome, Brave or Chromium found
-    ./install-chrome.sh              Chrome only (or --browser brave|chromium)
+    ./install-linux.sh                          every Chrome, Brave or Chromium found
+    ./installers/install-chrome.sh              Chrome only (or --browser brave|chromium)
 
 That links `~/.local/bin/spottytube-bridge`, writes
 `~/.config/systemd/user/spottytube-bridge.service`, starts it and waits for
@@ -59,7 +86,7 @@ Then load the extension: `chrome://extensions` (Chrome, Chromium) or
 `~/Documents/git/spottytube-ext/extension`. The installer prints these lines for
 the browsers it actually found.
 
-If a browser came from Flatpak, `install.sh` also runs
+If a browser came from Flatpak, `install-linux.sh` also runs
 `flatpak override --user --filesystem=<this repo>:ro <app-id>` for each Flatpak
 browser it found (`com.google.Chrome`, `com.brave.Browser`,
 `org.chromium.Chromium`). Without it the sandbox cannot see `~/Documents` and
@@ -69,15 +96,33 @@ first install for it to take effect.
 The Flatpak build shares the network namespace, so it reaches
 127.0.0.1:8765 normally.
 
-    ./install.sh --uninstall     stop and remove the service and the link
-    ./install.sh --port 8766     different port (also edit manifest.json
-                                 host_permissions and extension/background.js BASE)
+    ./install-linux.sh --uninstall     stop and remove the service and the link
+    ./install-linux.sh --port 8766     different port (also edit manifest.json
+                                       host_permissions and extension/background.js BASE)
 
 ## Windows
 
-The SD card route works on Windows 10 and 11. USB transfer, an installer and
-autostart are not there yet, so the bridge runs in a terminal you keep open.
+The SD card route works on Windows 10 and 11; USB transfer is not there yet.
 Step by step: the Windows section of [INSTALL](INSTALL).
+
+    install-windows.cmd                  programs, autostart at logon, start, browser steps
+    install-windows.cmd --no-autostart   start now, but not at logon
+    uninstall-windows.cmd                stop the bridge, remove autostart and all data
+
+`install-windows.cmd` makes sure Python 3.9+ works (winget installs 3.13 if not), then
+runs `installers/windows.py`. That installs ffmpeg and yt-dlp with winget when
+they are missing and writes a per-user `HKCU\...\CurrentVersion\Run` entry that
+starts `bridge/supervisor.py` under pythonw.exe, so no window opens. Nothing
+needs administrator rights, and re-running restarts the bridge on the code on
+disk.
+
+The supervisor plays the systemd unit's part: it restarts the bridge after a
+crash or the panel's restart button (exit 70), gives up after 5 failures within
+60 s, and writes the bridge's output to `%LOCALAPPDATA%\spottytube\bridge.log`.
+A named event stops it, and a job object takes the bridge down with it however
+the supervisor ends.
+
+Without the installer, run the bridge in a terminal you keep open:
 
     winget install Python.Python.3.13
     winget install Gyan.FFmpeg
@@ -91,11 +136,15 @@ the command-line tool at one by hand.
 What differs from Linux:
 
 - USB transfer: `/status` reports it as not available, and `auto` uses the card.
-- Beat slicing: aubio has no Windows installer (PyPI has no Windows wheel), so
-  each sample goes through uncut with a warning. Turn off "Slice to
-  auto-detected BPM" to drop the warning.
-- The panel's restart button answers 409, because there is no service to bring
-  the bridge back. Stop it with Ctrl+C and start it again.
+  When nothing can take a sample, `/status` carries a `hint` naming the card
+  fix, which the panel shows instead of "connect usb".
+- Beat slicing: the `aubio` command comes with aubio's Python package, and PyPI
+  has only its source for Windows, which needs a C compiler; winget has no
+  aubio. The Windows builds on aubio.org (0.4.6, 2017) carry the C tools such
+  as `aubiotrack`, not `aubio beat`. So each sample goes through uncut with a
+  warning. Turn off "Slice to auto-detected BPM" to drop the warning.
+- The panel's restart button works under the supervisor. A bridge started by
+  hand answers 409: stop it with Ctrl+C and start it again.
 - Settings live in `%APPDATA%\spottytube\settings.json`.
 
 ## USB (preferred transport)
@@ -494,7 +543,7 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 339 python tests
+    python3 -m unittest discover -s tests -t . -v       # 380 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
                 tests/test_widget_wiring.mjs            # 82 widget tests
@@ -540,7 +589,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   file under `tools/rnnoise_models/`, the picker offers the empty default
   first and every voice after it, a blank value stays blank, and a value that
   is not a bundled name is passed through untouched rather than rewritten.
-- `tests/test_bridge.py` — 47 tests, real HTTP against `tests/stub_tool.py`, so
+- `tests/test_bridge.py` — 49 tests, real HTTP against `tests/stub_tool.py`, so
   nothing downloads or touches a card.
 - `tests/test_settings.py` — 48 tests: every schema field carries hover help
   and its constraints, a missing/corrupt/partial file degrades to defaults per
@@ -556,7 +605,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   scan that walked nothing fails instead of passing forever, plus a tree
   walk that fails on `package.json`, `node_modules/` or a `jsdom` reference
   so the node harness stays plain `node --test`.
-- `tests/test_sample_tool.py` — 123 tests: time parsing, generic source ids,
+- `tests/test_sample_tool.py` — 129 tests: time parsing, generic source ids,
   transport choice, and placement on the tape chain against a real directory
   tree (bump cascades across tapes, append finds the first free slot, only a
   full Y/6 archives to the card root, read-back check, partial tapes), plus
@@ -574,7 +623,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   leaks into a result and no root is needed. Covers native, snap and Flatpak
   Chrome/Brave/Chromium, the `--browser` contract, and the exit code for a name
   that does not exist.
-- `tests/test_install_deps.py` — 3 tests: what `install.sh` says about aubio.
+- `tests/test_install_deps.py` — 3 tests: what `install-linux.sh` says about aubio.
   The installer runs for real under a throwaway PATH holding the host's tools
   and no aubio, and under a temporary HOME, so a present aubio is reported with
   its path and a missing one warns with the apt line instead of leaving the
@@ -584,6 +633,17 @@ both suites on Ubuntu and on Windows for every push and pull request.
   fake `/proc/mounts`, the free-space and read-only check, and on Windows the
   drive-letter probe against the real system (the 2 Windows tests skip
   elsewhere).
+- `tests/test_supervisor.py` — 16 tests: the restart policy with fake
+  children (exit 70 restarts, 5 failures within 60 s give up, a stop ends
+  it), the log roll-over, and on Windows real processes: the stop event, a
+  second supervisor exiting at once, and the job object taking the bridge
+  down when the supervisor is killed.
+- `tests/test_install_windows.py` — 17 tests: the supervisor command line,
+  pythonw preferred so no window opens, the autostart entry written,
+  replaced and removed under a throwaway `HKCU\Software\SpottyTubeTest` key,
+  the install record (a program the installer added stays marked as added),
+  the uninstaller removing only those programs and only after a yes, and the
+  data folders: the default cache goes, a cache folder the user chose stays.
 - `tests/test_wav_builder.py` — 6 tests: the vendored module still has the API
   this project calls, its tape set and sample format agree with the rest of the
   pipeline, exactly one copy exists in the repo, and a real ffmpeg cut converts
@@ -622,7 +682,7 @@ Widget missing on a video: reload the page once after loading the extension;
 content scripts are injected at page load, not retroactively.
 
 "Load unpacked" shows nothing / extension never appears (Flatpak browser): the
-sandbox cannot see `~/Documents`. Run `./install.sh` again (it grants a
+sandbox cannot see `~/Documents`. Run `./install-linux.sh` again (it grants a
 read-only override for this folder to every Flatpak browser it found) and
 restart that browser completely.
 
@@ -638,9 +698,14 @@ if the source is audible there, the fault is the cut filters. This is how the
 ## Layout
 
     bridge/spottytube_bridge.py    HTTP bridge, stdlib only
-    install.sh                     installer: deps, link, service, browser setup
-    install-chrome.sh              Chrome entry point (install.sh --browser chrome)
-    installers/browsers.sh         native/snap/Flatpak detection, sourced by install.sh
+    bridge/supervisor.py           Windows: restarts the bridge, as the systemd unit does
+    install-linux.sh               Linux installer: deps, link, service, browser setup
+    installers/install-chrome.sh   Chrome entry point (install-linux.sh --browser chrome)
+    installers/browsers.sh         native/snap/Flatpak detection, sourced by install-linux.sh
+    install-windows.cmd            Windows installer: finds or installs Python, then:
+    installers/windows.py          programs, autostart entry, start, browser steps
+    uninstall-windows.cmd          Windows: stop the bridge, remove the autostart entry
+    installers/find_python.cmd     finds Python 3.9+ for both Windows scripts
     INSTALL                        step by step guide for a first install
     tools/sample_tool.py           URL + range -> a slot on the instrument
     tools/beat_slice.py            aubio beat detection + ffmpeg beat re-slice (stdlib only)

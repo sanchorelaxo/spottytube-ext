@@ -19,12 +19,12 @@ usage() {
     cat <<'TXT'
 SpottyTube installer: fetch deps, link the bridge, install a user service, start it.
 
-  ./install.sh                     install and start (every browser found)
-  ./install.sh --browser chrome    only Chrome; brave, chromium, or a comma
-                                   list such as "chrome,brave" also work
-  ./install.sh --port 8766         use another port (edit manifest too)
-  ./install.sh --no-service        only link the binary
-  ./install.sh --uninstall         stop and remove everything
+  ./install-linux.sh                     install and start (every browser found)
+  ./install-linux.sh --browser chrome    only Chrome; brave, chromium, or a comma
+                                         list such as "chrome,brave" also work
+  ./install-linux.sh --port 8766         use another port (edit manifest too)
+  ./install-linux.sh --no-service        only link the binary
+  ./install-linux.sh --uninstall         stop and remove everything
 
 Idempotent: re-running rewrites the unit and restarts the service.
 TXT

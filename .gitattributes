@@ -3,3 +3,7 @@
 # on checkout (core.autocrlf=true, a global `* text=auto`) would corrupt them.
 # Mark them binary so git never treats them as text.
 *.rnnn binary
+
+# Batch files need CRLF: cmd.exe misreads labels in LF-only files. GitHub
+# ZIP downloads apply this too.
+*.cmd text eol=crlf

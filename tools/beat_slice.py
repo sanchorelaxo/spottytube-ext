@@ -29,12 +29,13 @@ MIN_SPAN_SECONDS = 0.5
 NO_BPM_MESSAGE = "No BPM found, cannot reslice"
 
 # The message for a missing aubio. It names the package, because the fix is an
-# install, not a setting. Windows has no aubio package to point at (PyPI has
-# no Windows wheel), so there the fix that works is the setting.
+# install, not a setting. Windows has no package that brings the `aubio`
+# command (PyPI has only the source, winget has nothing, aubio.org's old
+# Windows zips carry the C tools), so there the fix that works is the setting.
 if os.name == "nt":
     AUBIO_MISSING_MESSAGE = (
-        "aubio is not installed and has no Windows installer yet; turn off "
-        "\"Slice to auto-detected BPM\" to skip beat slicing")
+        "beat slicing needs the aubio command, which aubio's Windows download "
+        "lacks; turn off \"Slice to auto-detected BPM\" to skip it")
 else:
     AUBIO_MISSING_MESSAGE = (
         "aubio is not installed; install aubio-tools "

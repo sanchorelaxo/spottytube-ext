@@ -27,7 +27,8 @@
   const SPEECH_KEYS = ["highpass", "highpass_hz", "lowpass", "lowpass_hz"];
 
   const ui = { collapsed: false, left: null, top: null,
-             busy: false, timer: null, online: null, ready: false, transport: null };
+             busy: false, timer: null, online: null, ready: false, transport: null,
+             notReadyText: null };
 
   // --- page facts ---------------------------------------------------------
 
@@ -419,7 +420,8 @@
     ui.transport = null;
     el.dot.className = "dot off";
     el.dot.title = detail || "no usb device and no card";
-    setStatus(detail || "no instrument — connect usb or insert the card", "err");
+    ui.notReadyText = detail || "no instrument — connect usb or insert the card";
+    setStatus(ui.notReadyText, "err");
     render();
   }
 
@@ -987,7 +989,7 @@
     if (!back) {
       el.ssave.disabled = !(settingsState.schema && settingsState.values);
       setSMsg("bridge did not come back within 15s \u2014 check: "
-        + "systemctl --user status spottytube-bridge", "err");
+        + (reply.check || "systemctl --user status spottytube-bridge"), "err");
       return;
     }
     await syncSettings();   // re-pull schema + values from the new build
@@ -1273,11 +1275,17 @@
         return;
       }
       if (!status.ready) {
-        showNotReady(status.error || "no usb device and no card — connect usb or insert the card");
+        // The bridge names the fix where it knows better (no USB on Windows).
+        showNotReady(status.hint || status.error
+          || "no usb device and no card — connect usb or insert the card");
         return;
       }
       showOnline(status.transport);
-      if (!ui.busy && el.status.textContent.startsWith("no instrument")) setStatus("");
+      // Clear the line showNotReady put there, and only that line.
+      if (!ui.busy && ui.notReadyText && el.status.textContent === ui.notReadyText) {
+        setStatus("");
+      }
+      ui.notReadyText = null;
     } finally {
       checking = false;
     }

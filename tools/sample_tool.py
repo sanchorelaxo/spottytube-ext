@@ -1108,7 +1108,30 @@ def status_report(card=None, search_roots=None):
     elif report["card"]["present"] and report["card"]["writable"]:
         report["transport"] = "card"
     report["ready"] = report["transport"] is not None
+    try:
+        report["hint"] = not_ready_hint(report, search_roots)
+    except Exception:                                # noqa: BLE001 — status never raises
+        report["hint"] = None
     return report
+
+
+def not_ready_hint(report, roots=None):
+    """The panel's not-ready line where the card is the only way in, else None.
+
+    Without USB transfer (Windows for now) the panel's default "connect usb or
+    insert the card" points half at a dead end, so this names the card fix. The
+    scan lists removable drives only there, so a drive without SK/ is worth
+    naming: a freshly formatted card has none until the Spotykach saves to it.
+    """
+    if report["ready"] or sk_install.sk_usb.SUPPORTED:
+        return None
+    card = report["card"]
+    if card["present"]:
+        return f"the card in {card['root']} is read-only: check its lock switch"
+    roots = list(_mounted_fat_roots() if roots is None else roots)
+    if roots:
+        return f"{roots[0]} has no SK folder: create one if this is the Spotykach's card"
+    return "no card found: put the Spotykach's SD card in a card reader"
 
 
 def _plausible(transport, card_root):

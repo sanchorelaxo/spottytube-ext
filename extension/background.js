@@ -7,6 +7,18 @@
 const BASE = "http://127.0.0.1:8765";
 const TIMEOUT_MS = 15000;
 
+// What to do when the bridge does not answer. No bridge means nobody to ask
+// which system this is, so the browser says.
+const platform = chrome.runtime.getPlatformInfo()
+  .then((info) => info.os)
+  .catch(() => "linux");
+
+async function offlineHint() {
+  return (await platform) === "win"
+    ? ": start it with install-windows.cmd"
+    : " — check: systemctl --user status spottytube-bridge";
+}
+
 async function call(path, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -33,7 +45,7 @@ async function call(path, options = {}) {
     return {
       ok: false,
       offline: true,
-      error: `${offline} — check: systemctl --user status spottytube-bridge`
+      error: offline + await offlineHint()
     };
   } finally {
     clearTimeout(timer);

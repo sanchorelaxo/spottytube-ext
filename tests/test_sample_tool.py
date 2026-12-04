@@ -418,6 +418,43 @@ class TestStatus(CardFixture):
         self.assertEqual(report["transport"], "usb")
 
 
+class TestNotReadyHint(unittest.TestCase):
+    """The panel's red line where the card is the only way in (no USB)."""
+
+    MISSING = {"ready": False, "card": {"present": False}}
+
+    def hint(self, report, roots=(), usb=False):
+        with mock.patch.object(sk_install.sk_usb, "SUPPORTED", usb):
+            return sample_tool.not_ready_hint(report, roots=list(roots))
+
+    def test_where_usb_works_the_panel_keeps_its_own_text(self):
+        self.assertIsNone(self.hint(self.MISSING, usb=True))
+
+    def test_a_ready_bridge_needs_no_hint(self):
+        self.assertIsNone(self.hint({"ready": True}))
+
+    def test_no_drive_asks_for_the_card(self):
+        self.assertIn("card reader", self.hint(self.MISSING))
+
+    def test_a_drive_without_sk_is_named(self):
+        hint = self.hint(self.MISSING, roots=[Path("E:/")])
+        self.assertIn(str(Path("E:/")), hint)
+        self.assertIn("SK folder", hint)
+
+    def test_a_read_only_card_points_at_the_lock_switch(self):
+        report = {"ready": False, "card": {"present": True, "root": "E:\\"}}
+        self.assertIn("lock switch", self.hint(report))
+
+    def test_status_report_carries_it(self):
+        with mock.patch.object(sk_install.sk_usb, "SUPPORTED", False), \
+             mock.patch.object(sk_install.sk_usb, "find_serial_port", return_value=None), \
+             mock.patch.object(sk_install.sk_usb, "find_midi_port", return_value=None), \
+             mock.patch.object(sample_tool, "autodetect_card", return_value=None), \
+             mock.patch.object(sample_tool, "_mounted_fat_roots", return_value=[]):
+            report = sample_tool.status_report()
+        self.assertIn("card reader", report["hint"])
+
+
 class TestBuildSample(CardFixture):
     def test_local_file_goes_through_the_whole_pipeline(self):
         source = self.root / "source.wav"

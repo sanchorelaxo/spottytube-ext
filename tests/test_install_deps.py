@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Installer dependency report: the external tools the installer names.
 
-install.sh downloads nothing, so the one thing it can do about an external
+install-linux.sh downloads nothing, so the one thing it can do about an external
 dependency is say whether it is there. aubio is optional and beat slicing ships
 on, so the installer must name it: a run without aubio warns and prints the apt
 line, instead of leaving the first build to explain an uncut sample.
@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-INSTALL = ROOT / "install.sh"
+INSTALL = ROOT / "install-linux.sh"
 
 # Resolved once: the installer runs with PATH pointing at the stub directory,
 # so "bash" would not be findable from inside the child.
@@ -30,7 +30,7 @@ BASH = shutil.which("bash") or "/bin/bash"
 
 
 class InstallDepsCase(unittest.TestCase):
-    """install.sh --no-service: what it says about aubio, and the docs it
+    """install-linux.sh --no-service: what it says about aubio, and the docs it
     points a reader at, and nothing else."""
 
     def setUp(self):
@@ -74,14 +74,14 @@ class InstallDepsCase(unittest.TestCase):
         return subprocess.run([BASH, str(INSTALL), "--no-service"],
                               env=env, capture_output=True, text=True)
 
-    @unittest.skipIf(os.name == "nt", "install.sh is the Linux installer")
+    @unittest.skipIf(os.name == "nt", "install-linux.sh is the Linux installer")
     def test_aubio_present_is_reported_with_its_path(self):
         result = self.run_install(with_aubio=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("aubio", result.stdout)
         self.assertNotIn("warning: aubio not found", result.stderr)
 
-    @unittest.skipIf(os.name == "nt", "install.sh is the Linux installer")
+    @unittest.skipIf(os.name == "nt", "install-linux.sh is the Linux installer")
     def test_a_missing_aubio_warns_and_gives_the_apt_line(self):
         result = self.run_install(with_aubio=False)
         self.assertEqual(result.returncode, 0, result.stderr)

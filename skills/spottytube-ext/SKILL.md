@@ -16,7 +16,7 @@ An MV3 browser extension plus a local bridge (127.0.0.1:8765) plus a CLI
 sampler. The tool downloads audio, cuts a range with ffmpeg, re-headers it as a
 plain 48 kHz float WAV, and lands it on a Spotykach tape/slot over USB or SD.
 Repo: ~/Documents/git/spottytube-ext (extension/, bridge/, tools/,
-tests/, install.sh).
+tests/, install-linux.sh).
 
 ## When to Use
 
@@ -350,7 +350,7 @@ bump is describing drift, not a decision.
   own policy. Prove the degrade on the DELIVERED sample under a throwaway PATH
   directory of symlinks to every real tool except the one, so shutil.which
   genuinely returns None while ffmpeg and the rest still resolve; a stub of the
-  resolver proves nothing. install.sh REPORTS an optional dependency, it never
+  resolver proves nothing. install-linux.sh REPORTS an optional dependency, it never
   installs one: the path when found, a warning plus the install command on
   stderr when not. Pin the docs to the installer -- a test reads README and
   INSTALL and fails when either drops the package name or its install line.
@@ -596,7 +596,7 @@ and the non-destructive acceptance probe.
   because a plan that schedules generic TDD steps produces tests the repo's
   discovery never collects and defaults nothing asserts.
 - New vendored data files (model blobs, fixtures) follow the wav_builder rule,
-  not a download: land them under tools/, add the install.sh line that ships
+  not a download: land them under tools/, add the install-linux.sh line that ships
   them, and pin a sha256 in the same change. Verify by installing to a scratch
   prefix and checking the file arrived, since nothing in the repo fetches or
   hashes it for you. A bundled asset also needs the install guard that fails

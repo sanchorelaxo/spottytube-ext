@@ -303,7 +303,8 @@ def _validate(body):
 # The systemd unit runs Restart=on-failure, RestartSec=2, so a controlled
 # non-zero exit IS the restart: no systemctl child process is spawned (one
 # would share the unit's cgroup and be killed by the very restart it tries
-# to trigger). The delay lets the HTTP response flush before the process dies.
+# to trigger). On Windows bridge/supervisor.py plays the unit's part. The delay
+# lets the HTTP response flush before the process dies.
 EXIT_RESTART = 70          # EX_SOFTWARE: non-zero, so on-failure restarts
 RESTART_DELAY = 0.5        # seconds between the response and the exit
 
@@ -311,6 +312,23 @@ RESTART_DELAY = 0.5        # seconds between the response and the exit
 def under_systemd(env=None):
     """True when this process was started by systemd (services get INVOCATION_ID)."""
     return bool((os.environ if env is None else env).get("INVOCATION_ID"))
+
+
+def supervised(env=None):
+    """True when something restarts this process after EXIT_RESTART.
+
+    systemd on Linux, or bridge/supervisor.py on Windows, which sets
+    SPOTTYTUBE_SUPERVISED for its child.
+    """
+    env = os.environ if env is None else env
+    return under_systemd(env) or env.get("SPOTTYTUBE_SUPERVISED") == "1"
+
+
+def restart_check_hint():
+    """Where to look when a restarted bridge does not come back."""
+    if os.name == "nt":
+        return r"%LOCALAPPDATA%\spottytube\bridge.log"
+    return "systemctl --user status spottytube-bridge"
 
 
 def schedule_restart(exit_fn=None, delay=RESTART_DELAY):
@@ -416,6 +434,7 @@ class Handler(BaseHTTPRequestHandler):
                     "transport": report.get("transport"),
                     "usb": report.get("usb", {}),
                     "card": report.get("card", {}),
+                    "hint": report.get("hint"),
                     "card_visible": visible_card(),
                     "stderr": proc.stderr.strip()[-500:],
                 })
@@ -553,15 +572,20 @@ class Handler(BaseHTTPRequestHandler):
 
         Only safe under systemd, whose ``Restart=on-failure`` turns the exit
         into a fresh process running the current code on disk — the fix for
-        the "widget runs new code against an old server" trap. A manually
+        the "widget runs new code against an old server" trap — or under
+        bridge/supervisor.py, which does the same on Windows. A manually
         started bridge stays up and gets a 409 explaining why.
         """
-        if not under_systemd():
-            self._send(409, {"ok": False, "error":
-                             "bridge is not running under systemd — "
-                             "restart it manually"})
+        if not supervised():
+            if os.name == "nt":
+                error = ("the bridge was started by hand: press Ctrl+C in its "
+                         "window and start it again")
+            else:
+                error = "bridge is not running under systemd — restart it manually"
+            self._send(409, {"ok": False, "error": error})
             return
-        self._send(200, {"ok": True, "restarting": True, "version": VERSION})
+        self._send(200, {"ok": True, "restarting": True, "version": VERSION,
+                         "check": restart_check_hint()})
         schedule_restart()
 
 
