@@ -54,6 +54,38 @@ range. On success the last stdout line is `JOB_ID: <id>`.
   rpc, `evalIn`, and `detectBrowser`.
 - e2e_send.mjs — seek, SET START, seek, SET END, click Send to deck, print the
   bridge job id. Imports the primitives from cdp.mjs instead of inlining them.
+- e2e_settings_effect.mjs — the "did this setting change the sample?" template:
+  open the real settings panel, write one value to one field, Save, confirm the
+  bridge persisted it, sample the range, then repeat with a second value and
+  assert the two produced WAVs differ (sha256). Defaults to `resampler` swr vs
+  soxr; point it at any other select / checkbox / number field with the knobs
+  below.
+
+## e2e_settings_effect.mjs knobs (environment variables)
+
+| var      | meaning                              | default   |
+|----------|--------------------------------------|-----------|
+| DEBUG    | CDP endpoint of the test browser     | http://127.0.0.1:9333 |
+| VIDEO    | YouTube watch URL to sample          | https://www.youtube.com/watch?v=dQw4w9WgXcQ |
+| START    | in-point, seconds from video start   | 3         |
+| END      | out-point, seconds from video start  | 8         |
+| BRIDGE   | the bridge's http origin             | http://127.0.0.1:8765 |
+| SETTING  | settings key to toggle               | resampler |
+| VALUE_A  | first value to sample with           | swr       |
+| VALUE_B  | second value to sample with          | soxr      |
+
+It samples the same range twice (once per value) and compares the sha256 of
+each produced segment. Output lines: `BROWSER:`, `A_JOB:`/`B_JOB:`,
+`A_HASH:`/`B_HASH:`, then `EFFECT: changed|unchanged`. Exit code 0 means the
+sample changed, 2 means it did not.
+
+Gotcha: the assertion is real, not cosmetic. A setting only changes bytes when
+it feeds a code path the source actually exercises. In particular the
+resampler (`swr` vs `soxr`) produces identical bytes on a 48 kHz source, because
+the cut pass already pins `-ar 48000` and 48 kHz in needs no resampling. Choose a
+video whose audio is 44.1 kHz (or another non-48 kHz source) so the resampler
+actually runs; otherwise the run honestly reports `unchanged` and exits 2 rather
+than inventing a difference.
 
 ## Browser detection
 
