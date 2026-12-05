@@ -1025,7 +1025,8 @@ test("the card list follows every status check and hides for USB", () => {
 // fails here instead of passing against a re-implementation.
 
 function loadPageFacts({ hostname = "example.com", href = "https://example.com/a",
-                          search = "", pathname = "/a", found = {}, roots = [] } = {}) {
+                          search = "", pathname = "/a", found = {}, roots = [],
+                          resources = [] } = {}) {
   // deepQuery checks the document, then every open shadow root it can reach.
   // The stub exposes just that shape: querySelector for the selectors under
   // test, querySelectorAll("*") for the elements carrying a shadow root.
@@ -1034,13 +1035,19 @@ function loadPageFacts({ hostname = "example.com", href = "https://example.com/a
     querySelectorAll: (sel) => (sel === "*" ? roots.map((root) => ({ shadowRoot: root })) : []),
   };
   const location = { hostname, href, search, pathname };
+  // Resource timings are how a page that streams HLS sees its own playlist URL.
+  const performance = {
+    getEntriesByType: (type) => (type === "resource"
+      ? resources.map((name) => ({ name }))
+      : []),
+  };
   const names = ["isYouTube", "videoId", "deepQuery", "findVideo", "isVideoJs",
-                 "sourceUrl", "sourceLabel", "sourceKind"];
+                 "streamUrl", "sourceUrl", "sourceLabel", "sourceKind"];
   const src = names.map((name) => extract(name)).join("\n");
   return new Function(
-    "document", "location",
-    src + "\nreturn { findVideo, sourceUrl, sourceLabel, sourceKind, videoId };"
-  )(document, location);
+    "document", "location", "performance",
+    src + "\nreturn { findVideo, streamUrl, sourceUrl, sourceLabel, sourceKind, videoId };"
+  )(document, location, performance);
 }
 
 test("findVideo prefers the video.js tech, then YouTube's element, then any video", () => {
@@ -1121,6 +1128,57 @@ test("sourceUrl falls back to location.href when the video has no src", () => {
     href: "https://player.example.com/page",
     found: { "video.vjs-tech": tech } });
   assert.equal(page.sourceUrl(), "https://player.example.com/page");
+});
+
+test("sourceUrl sends the HLS playlist a blob player was fed", () => {
+  // nfb.ca hands the <video> element blob:https://www.nfb.ca/<uuid>, an address
+  // that only exists inside that page. The bridge rejects anything that is not
+  // http(s) ("url must be an http(s) URL"), so the playlist URL the stream was
+  // built from is what gets sent instead: plain curl and yt-dlp both open it.
+  const media = { currentSrc: "blob:https://www.nfb.ca/e4d270ef-0d49-4952-bbad-dc0644609522" };
+  const master = "https://cdn.example.net/hls/534670/534670.m3u8?Signature=abc&Key-Pair-Id=K1";
+  const page = loadPageFacts({ hostname: "www.nfb.ca",
+    href: "https://www.nfb.ca/film/rip_a_remix_manifesto/",
+    found: { "video.vjs-tech": media }, resources: [
+      "https://www.nfb.ca/main.js",
+      master + "#expires=1796552413",
+      // a variant playlist: the master already lists it, so it is not the answer
+      "https://cdn.example.net/hls/534670/1080p/index.m3u8?Signature=abc",
+      "https://cdn.example.net/hls/534670/5Mbps_00013.ts?Signature=abc",
+    ] });
+  assert.equal(page.sourceUrl(), master);
+
+  // Neither a blob nor a playlist: the page URL is the only address left.
+  const ms = { currentSrc: "", src: "mediasource:abc" };
+  const bare = loadPageFacts({ hostname: "player.example.com",
+    href: "https://player.example.com/page",
+    found: { "video.vjs-tech": ms } });
+  assert.equal(bare.sourceUrl(), "https://player.example.com/page");
+
+  // Whatever the page does, no blob: may reach the bridge.
+  assert.match(extract("sourceUrl"), /if \(\/\^https\?:\/i\.test\(media\)\) return media;/);
+
+  // The same holds for a player that is not video.js: the playlist wins.
+  const other = loadPageFacts({ hostname: "player.example.org",
+    href: "https://player.example.org/embed/7",
+    found: { video: { currentSrc: "blob:https://player.example.org/5f2" } },
+    resources: ["https://cdn.example.net/live/index.m3u8?t=9"] });
+  assert.equal(other.sourceUrl(), "https://cdn.example.net/live/index.m3u8?t=9");
+});
+
+test("streamUrl takes the first playlist and skips segments", () => {
+  // The master is requested before its variants, so the first playlist entry is
+  // the one that lists every quality.
+  const page = loadPageFacts({ resources: [
+    "blob:https://www.nfb.ca/x",
+    "https://cdn.example.net/a/master.m3u8?Signature=abc#expires=1",
+    "https://cdn.example.net/a/1080p/index.m3u8?Signature=abc",
+    "https://cdn.example.net/a/seg_00001.ts",
+  ] });
+  assert.equal(page.streamUrl(), "https://cdn.example.net/a/master.m3u8?Signature=abc");
+  assert.equal(loadPageFacts({ resources: ["https://cdn.example.net/a/seg_1.ts"] }).streamUrl(), "");
+  const dash = loadPageFacts({ resources: ["https://cdn.example.net/d/manifest.mpd?tok=1#frag"] });
+  assert.equal(dash.streamUrl(), "https://cdn.example.net/d/manifest.mpd?tok=1");
 });
 
 test("sourceUrl keeps YouTube's canonical watch URL", () => {

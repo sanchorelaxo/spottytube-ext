@@ -116,6 +116,29 @@
     return !!(deepQuery(".video-js") || deepQuery("video.vjs-tech"));
   }
 
+  // A player that streams over HLS or DASH hands the <video> element a blob: or
+  // mediasource: address, so the element's src tells a downloader nothing.
+  // nfb.ca does exactly this. The playlist request that fed the stream is still
+  // visible to the page in its resource timings, and that URL is a real http(s)
+  // address a downloader can open, so prefer the newest one.
+  function streamUrl() {
+    let entries;
+    try {
+      entries = performance.getEntriesByType("resource");
+    } catch (e) {
+      return "";
+    }
+    if (!entries || !entries.length) return "";
+    // The first playlist the player asked for is the master; the variants come
+    // after it. A media playlist works too, it just pins one quality.
+    for (const entry of entries) {
+      const url = String((entry && entry.name) || "").split("#")[0];
+      if (!/^https?:/i.test(url)) continue;
+      if (/\.(m3u8|mpd)(\?|$)/i.test(url)) return url;
+    }
+    return "";
+  }
+
   // No player yet. Watch for one without building anything, then ask the
   // background to inject these files again: a content script cannot start
   // itself, and the manifest only injects once. Building no DOM here is the
@@ -150,21 +173,27 @@
     document.addEventListener("play", check, true);
   }
 
-  // What the bridge should hand to the downloader. A video.js player exposes
-  // the resolved media URL, which the generic extractor takes directly; with no
-  // source yet (lazy media) the page URL is the only honest answer. YouTube
-  // keeps its canonical watch URL. Everything else sends the page URL, which
-  // the downloader's own extractor resolves.
+  // What the bridge should hand to the downloader. YouTube keeps its canonical
+  // watch URL. A video.js player exposes the resolved media URL, which the
+  // generic extractor takes directly. A player that streams gives the element a
+  // blob instead, so the address that fed it is the only useful answer; failing
+  // that, the page URL, which the downloader's own extractor resolves.
   function sourceUrl() {
-    if (isVideoJs()) {
-      const el = findVideo();
-      return (el && (el.currentSrc || el.src)) || location.href;
-    }
     if (isYouTube()) {
       const id = videoId();
       return id ? `https://www.youtube.com/watch?v=${id}` : location.href;
     }
-    return location.href;
+    if (isVideoJs()) {
+      const el = findVideo();
+      const media = (el && (el.currentSrc || el.src)) || "";
+      if (/^https?:/i.test(media)) return media;
+    }
+    // A player that streams hands its <video> a blob: or mediasource: address
+    // (nfb.ca plays the film from a blob), and that address exists only inside
+    // this page: the bridge rejects it and no downloader could open it. Send the
+    // playlist the stream was built from; a page with neither gets its own URL,
+    // which the downloader's own extractor resolves.
+    return streamUrl() || location.href;
   }
 
   function sourceLabel() {
