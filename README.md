@@ -306,6 +306,21 @@ down does not buy a longer selection — at 0.5x only 21 s of source fits in
 and re-timed at 1.5x when it is built. The widget, the bridge and the tool all
 refuse a range whose stored length is over 42 s.
 
+### Long sources
+
+A few seconds out of an hour-long film should not download the other hour. The
+downloader is asked for just the section the range needs
+(`--download-sections`), with one second of headroom on each side so a cut on a
+frame boundary cannot land a fraction early, and the second you asked for is
+measured from the section's own clock. The same seconds cut from a section and
+cut from a whole file are byte-identical audio.
+
+The flag is the downloader's to refuse: an older yt-dlp, or an extractor that
+cannot cut, comes back with an error. The tool then fetches the whole file, so
+the job still finishes, and the job's message says "fetched the whole file",
+because otherwise the only symptom is a job that takes minutes instead of
+seconds. Nothing to configure; this is how every download behaves.
+
 ## Settings
 
 One JSON file holds every user-adjustable value:
@@ -657,10 +672,10 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 518 python tests
+    python3 -m unittest discover -s tests -t . -v       # 530 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
-                tests/test_widget_wiring.mjs            # 125 widget tests
+                tests/test_widget_wiring.mjs            # 134 widget tests
 
 `-t .` matters: without it the modules import top-level and `tests/__init__.py`
 never runs, so the suite reads your real settings file instead of the pinned
@@ -743,7 +758,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   scan that walked nothing fails instead of passing forever, plus a tree
   walk that fails on `package.json`, `node_modules/` or a `jsdom` reference
   so the node harness stays plain `node --test`.
-- `tests/test_sample_tool.py` — 149 tests: time parsing, generic source ids,
+- `tests/test_sample_tool.py` — 161 tests: time parsing, generic source ids,
   transport choice, and placement on the tape chain against a real directory
   tree (bump cascades across tapes, append finds the first free slot, only a
   full Y/6 archives to the card root, read-back check, partial tapes), plus
@@ -755,7 +770,13 @@ both suites on Ubuntu and on Windows for every push and pull request.
   beat-slice orchestration rides on the same card fixture: warn, skip and block
   for a sample with no pulse, one case per policy for a machine with no aubio
   at all, and a real hard cut that leaves the delivered sample 0.75 s of a 1 s
-  input.
+  input. The ranged download is driven through a fake `yt-dlp` first on `PATH`,
+  so only the binary is scripted and the argument list under test is the one
+  that ships: the section asked for, the second of headroom each side, the
+  clamp at zero, the offset the cut is measured from, two ranges never sharing
+  one cached file, and a downloader that refuses sections still building the
+  sample with the whole-file warning on the result, alone and alongside a beat
+  warning.
 - `tests/test_sk_usb_windows.py` — 19 tests: the Windows USB transport with
   no Spotykach plugged in. The switch runs against a fake MIDI session: an ok
   reply closes the MIDI port at once, a port that disappears counts as
