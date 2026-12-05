@@ -128,6 +128,13 @@ test("the speed is sent with the sample request", () => {
   assert.match(payload, /speed:\s*rate\.state\(\)\.speed/);
 });
 
+test("the page is the address, the player's media URL rides behind it", () => {
+  const payload = content.slice(content.indexOf('type: "sample"'));
+  const sent = payload.slice(0, payload.indexOf("});"));
+  assert.match(sent, /url:\s*sourceUrl\(\)/);
+  assert.match(sent, /media:\s*mediaUrl\(\)/);
+});
+
 test("the player's rate is read and followed", () => {
   assert.match(content, /playbackRate/);
   assert.match(content, /rate\.follow\(/);
@@ -1042,11 +1049,11 @@ function loadPageFacts({ hostname = "example.com", href = "https://example.com/a
       : []),
   };
   const names = ["isYouTube", "videoId", "deepQuery", "findVideo", "isVideoJs",
-                 "streamUrl", "sourceUrl", "sourceLabel", "sourceKind"];
+                 "streamUrl", "sourceUrl", "mediaUrl", "sourceLabel", "sourceKind"];
   const src = names.map((name) => extract(name)).join("\n");
   return new Function(
     "document", "location", "performance",
-    src + "\nreturn { findVideo, streamUrl, sourceUrl, sourceLabel, sourceKind, videoId };"
+    src + "\nreturn { findVideo, streamUrl, sourceUrl, mediaUrl, sourceLabel, sourceKind, videoId };"
   )(document, location, performance);
 }
 
@@ -1112,58 +1119,64 @@ test("position reads the element findVideo resolved", () => {
   assert.equal(none(), null);
 });
 
-test("sourceUrl prefers a video.js player's media URL over the page", () => {
+test("a video.js player's media URL rides along, and the page stays the address", () => {
+  // The page URL is what a downloader's own extractor wants: it mints a fresh
+  // signed URL and knows the headers the CDN demands. The media URL the player
+  // was fed is kept as the fallback for a player that has no working extractor.
   const tech = { currentSrc: "https://cdn.example.com/film.mp4", src: "https://cdn.example.com/film.webm" };
   const page = loadPageFacts({ hostname: "player.example.com",
     href: "https://player.example.com/page",
     found: { "video.vjs-tech": tech, ".video-js": {} } });
-  assert.equal(page.sourceUrl(), "https://cdn.example.com/film.mp4");
+  assert.equal(page.sourceUrl(), "https://player.example.com/page");
+  assert.equal(page.mediaUrl(), "https://cdn.example.com/film.mp4");
 });
 
-test("sourceUrl falls back to location.href when the video has no src", () => {
-  // Lazy-loaded media: the tech element exists but src/currentSrc are empty, so
-  // the page URL is the only honest answer (never undefined/empty).
+test("a video with no src sends no media URL at all", () => {
+  // Lazy-loaded media: sending an empty second address would be a guess, so the
+  // page URL stands alone and the tool never learns about a field it cannot use.
   const tech = { currentSrc: "", src: "" };
   const page = loadPageFacts({ hostname: "player.example.com",
     href: "https://player.example.com/page",
     found: { "video.vjs-tech": tech } });
   assert.equal(page.sourceUrl(), "https://player.example.com/page");
+  assert.equal(page.mediaUrl(), "");
 });
 
-test("sourceUrl sends the HLS playlist a blob player was fed", () => {
-  // nfb.ca hands the <video> element blob:https://www.nfb.ca/<uuid>, an address
-  // that only exists inside that page. The bridge rejects anything that is not
-  // http(s) ("url must be an http(s) URL"), so the playlist URL the stream was
-  // built from is what gets sent instead: plain curl and yt-dlp both open it.
-  const media = { currentSrc: "blob:https://www.nfb.ca/e4d270ef-0d49-4952-bbad-dc0644609522" };
+test("a blob player's playlist rides along behind the page", () => {
+  // The blob address exists only inside the page: the bridge rejects it
+  // ("url must be an http(s) URL") and no downloader could open it. The playlist
+  // the stream was built from is the only useful second address, and it is a
+  // short-lived signed one, so it must never be the first.
+  const media = { currentSrc: "blob:https://player.example.com/e4d270ef-0d49-4952" };
   const master = "https://cdn.example.net/hls/534670/534670.m3u8?Signature=abc&Key-Pair-Id=K1";
-  const page = loadPageFacts({ hostname: "www.nfb.ca",
-    href: "https://www.nfb.ca/film/rip_a_remix_manifesto/",
+  const page = loadPageFacts({ hostname: "player.example.com",
+    href: "https://player.example.com/film/rip_a_remix_manifesto/",
     found: { "video.vjs-tech": media }, resources: [
-      "https://www.nfb.ca/main.js",
+      "https://player.example.com/main.js",
       master + "#expires=1796552413",
       // a variant playlist: the master already lists it, so it is not the answer
       "https://cdn.example.net/hls/534670/1080p/index.m3u8?Signature=abc",
       "https://cdn.example.net/hls/534670/5Mbps_00013.ts?Signature=abc",
     ] });
-  assert.equal(page.sourceUrl(), master);
-
-  // Neither a blob nor a playlist: the page URL is the only address left.
-  const ms = { currentSrc: "", src: "mediasource:abc" };
-  const bare = loadPageFacts({ hostname: "player.example.com",
-    href: "https://player.example.com/page",
-    found: { "video.vjs-tech": ms } });
-  assert.equal(bare.sourceUrl(), "https://player.example.com/page");
+  assert.equal(page.sourceUrl(), "https://player.example.com/film/rip_a_remix_manifesto/");
+  assert.equal(page.mediaUrl(), master);
 
   // Whatever the page does, no blob: may reach the bridge.
-  assert.match(extract("sourceUrl"), /if \(\/\^https\?:\/i\.test\(media\)\) return media;/);
+  assert.match(extract("mediaUrl"), /if \(\/\^https\?:\/i\.test\(media\)\) return media;/);
+  const blob = loadPageFacts({ hostname: "player.example.org",
+    href: "https://player.example.org/embed/7",
+    found: { video: { currentSrc: "blob:https://player.example.org/5f2" } } });
+  assert.equal(blob.mediaUrl(), "");
+  assert.equal(blob.sourceUrl(), "https://player.example.org/embed/7");
 
-  // The same holds for a player that is not video.js: the playlist wins.
+  // A player that is not video.js: the page URL is the address, the playlist
+  // the fallback.
   const other = loadPageFacts({ hostname: "player.example.org",
     href: "https://player.example.org/embed/7",
     found: { video: { currentSrc: "blob:https://player.example.org/5f2" } },
     resources: ["https://cdn.example.net/live/index.m3u8?t=9"] });
-  assert.equal(other.sourceUrl(), "https://cdn.example.net/live/index.m3u8?t=9");
+  assert.equal(other.sourceUrl(), "https://player.example.org/embed/7");
+  assert.equal(other.mediaUrl(), "https://cdn.example.net/live/index.m3u8?t=9");
 });
 
 test("streamUrl takes the first playlist and skips segments", () => {
@@ -1188,6 +1201,7 @@ test("sourceUrl keeps YouTube's canonical watch URL", () => {
     search: "?v=abc12345678&t=30s", pathname: "/watch",
     found: { "video.html5-main-video": yt } });
   assert.equal(watch.sourceUrl(), "https://www.youtube.com/watch?v=abc12345678");
+  assert.equal(watch.mediaUrl(), "");
   const shorts = loadPageFacts({ hostname: "m.youtube.com",
     href: "https://m.youtube.com/shorts/abc12345678",
     search: "", pathname: "/shorts/abc12345678" });
@@ -1198,6 +1212,7 @@ test("sourceUrl sends the page URL on any other player", () => {
   const page = loadPageFacts({ hostname: "video.example.org",
     href: "https://video.example.org/clip/9", found: { video: {} } });
   assert.equal(page.sourceUrl(), "https://video.example.org/clip/9");
+  assert.equal(page.mediaUrl(), "");
 });
 
 test("sourceLabel returns the hostname outside YouTube and the id on it", () => {

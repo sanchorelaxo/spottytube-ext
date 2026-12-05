@@ -173,27 +173,33 @@
     document.addEventListener("play", check, true);
   }
 
-  // What the bridge should hand to the downloader. YouTube keeps its canonical
-  // watch URL. A video.js player exposes the resolved media URL, which the
-  // generic extractor takes directly. A player that streams gives the element a
-  // blob instead, so the address that fed it is the only useful answer; failing
-  // that, the page URL, which the downloader's own extractor resolves.
+  // What the bridge should hand to the downloader: the page the video is on.
+  // The downloader's own extractor resolves it, mints a fresh signed URL and
+  // sends the headers the CDN checks. A URL lifted out of the player carries
+  // none of that: it expires, and its host answers 410 to every byte fetched
+  // without the page's Referer. YouTube keeps its canonical watch URL.
   function sourceUrl() {
     if (isYouTube()) {
       const id = videoId();
       return id ? `https://www.youtube.com/watch?v=${id}` : location.href;
     }
+    return location.href;
+  }
+
+  // The address the player itself was fed, offered as a fallback for a page the
+  // downloader cannot extract. A video.js player that already holds a resolved
+  // media URL gives that. A streaming player hands its <video> a blob: or
+  // mediasource: address that exists only inside this page (the bridge rejects
+  // it and no downloader could open it), so the playlist the stream was built
+  // from is the answer. Nothing usable means nothing sent.
+  function mediaUrl() {
+    if (isYouTube()) return "";
     if (isVideoJs()) {
       const el = findVideo();
       const media = (el && (el.currentSrc || el.src)) || "";
       if (/^https?:/i.test(media)) return media;
     }
-    // A player that streams hands its <video> a blob: or mediasource: address
-    // (nfb.ca plays the film from a blob), and that address exists only inside
-    // this page: the bridge rejects it and no downloader could open it. Send the
-    // playlist the stream was built from; a page with neither gets its own URL,
-    // which the downloader's own extractor resolves.
-    return streamUrl() || location.href;
+    return streamUrl();
   }
 
   function sourceLabel() {
@@ -1374,6 +1380,7 @@
       type: "sample",
       payload: {
         url: sourceUrl(),
+        media: mediaUrl(),
         start: fmt(s.start),
         end: fmt(s.end),
         speed: rate.state().speed

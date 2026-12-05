@@ -321,6 +321,19 @@ the job still finishes, and the job's message says "fetched the whole file",
 because otherwise the only symptom is a job that takes minutes instead of
 seconds. Nothing to configure; this is how every download behaves.
 
+A range is cut by ffmpeg, which fetches the media itself and so has none of the
+headers the page's extractor would send. A CDN that checks where a request came
+from answers 410 to every segment without them, which is why the cut carries
+`--referer` with the page's origin.
+
+For the same reason the widget sends the page it is on, not a URL lifted out of
+the player: the extractor resolves the page, mints a fresh signed URL and sends
+the headers the CDN wants. When the player was fed a playlist (a blob player
+whose extractor is broken), that playlist rides along as `media` and is tried
+only after the page fails; a signed playlist expires and is refused bare, so it
+is never the first address. A plain whole-file download leaves the extractor's
+own headers alone.
+
 ## Settings
 
 One JSON file holds every user-adjustable value:
@@ -648,7 +661,9 @@ silence.
                         409 when not running under systemd (manual run)
     POST /stop          answers {"ok":true,"stopping":true}, then exits 0, which
                         nothing restarts; 409 while a sample is being made
-    POST /sample        {"url","start","end"} -> 202 {"job_id"}
+    POST /sample        {"url","media","start","end"} -> 202 {"job_id"}
+                        media: optional, the playlist the page's player was fed;
+                        used only if the page itself cannot be extracted
                         optional: "mode" ("bump"|"append"), "speed",
                         "source" ("generic"|"youtube"), "transport"
                         ("auto"|"usb"|"card"), "tape" ("B".."Y"),
@@ -672,10 +687,10 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 530 python tests
+    python3 -m unittest discover -s tests -t . -v       # 539 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
-                tests/test_widget_wiring.mjs            # 134 widget tests
+                tests/test_widget_wiring.mjs            # 135 widget tests
 
 `-t .` matters: without it the modules import top-level and `tests/__init__.py`
 never runs, so the suite reads your real settings file instead of the pinned
@@ -722,7 +737,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   file under `tools/rnnoise_models/`, the picker offers the empty default
   first and every voice after it, a blank value stays blank, and a value that
   is not a bundled name is passed through untouched rather than rewritten.
-- `tests/test_bridge.py` — 69 tests, real HTTP against `tests/stub_tool.py`, so
+- `tests/test_bridge.py` — 71 tests, real HTTP against `tests/stub_tool.py`, so
   nothing downloads or touches a card. The card endpoints run against
   folders standing in for drives: setup creates `SK` only on a listed,
   writable card, and `/stop` exits 0 but not while a sample is being made.
@@ -758,7 +773,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   scan that walked nothing fails instead of passing forever, plus a tree
   walk that fails on `package.json`, `node_modules/` or a `jsdom` reference
   so the node harness stays plain `node --test`.
-- `tests/test_sample_tool.py` — 161 tests: time parsing, generic source ids,
+- `tests/test_sample_tool.py` — 168 tests: time parsing, generic source ids,
   transport choice, and placement on the tape chain against a real directory
   tree (bump cascades across tapes, append finds the first free slot, only a
   full Y/6 archives to the card root, read-back check, partial tapes), plus

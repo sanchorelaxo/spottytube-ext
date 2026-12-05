@@ -320,12 +320,18 @@ def _validate(body):
     # Optional pass-throughs. `source` stays a plain string so the bridge never
     # hardcodes a provider; the tool decides what it means and rejects unknowns.
     source = str(body.get("source", "") or "").strip().lower() or None
+    # The player's own media URL (playlist or file), sent by the widget when the
+    # page feeds one to a blob player. The tool uses it only if the page cannot
+    # be extracted, so it is optional and never a substitute for `url`.
+    media = str(body.get("media", "") or "").strip() or None
     transport = str(body.get("transport", "") or "").strip().lower() or None
     tape = str(body.get("tape", "") or "").strip().upper() or None
     raw_speed = body.get("speed", 1.0)
 
     if not url.startswith(("http://", "https://")):
         return None, "url must be an http(s) URL"
+    if media is not None and not media.startswith(("http://", "https://")):
+        return None, "media must be an http(s) URL"
     if mode is not None and mode not in ("bump", "append"):
         return None, "mode must be 'bump' or 'append'"
     if transport is not None and transport not in ("auto", "usb", "card"):
@@ -363,6 +369,7 @@ def _validate(body):
     return {
         "url": url, "start": start, "end": end, "mode": mode,
         "source": source, "transport": transport, "tape": tape, "speed": speed,
+        "media": media,
     }, None
 
 
@@ -616,6 +623,8 @@ class Handler(BaseHTTPRequestHandler):
         # explicitly picked one.
         if payload.get("mode"):
             argv += ["--mode", payload["mode"]]
+        if payload.get("media"):
+            argv += ["--media", payload["media"]]
         for flag, key in (("--source", "source"),
                           ("--transport", "transport"),
                           ("--tape", "tape")):

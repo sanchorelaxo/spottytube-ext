@@ -2462,5 +2462,138 @@ class TestRangedDownload(unittest.TestCase):
         self.assertIsNone(got.id)
 
 
+class TestPageThenMedia(unittest.TestCase):
+    """The page is the address of record; a recovered playlist is a fallback.
+
+    Two opposite failures share one shape. A site whose player is fed a signed
+    playlist refuses that playlist when it arrives without the page's Referer,
+    so the page URL (whose extractor knows the headers and mints a fresh token)
+    is what must be asked for first. A site with no working extractor plays from
+    a blob and can only be fetched through the playlist the player was fed.
+
+    Asking for the page first and the playlist only after the page fails
+    satisfies both: the first site never needs the playlist, the second never
+    needs the page to work. A signed playlist is also short-lived, and a page
+    URL is not, which is the whole reason not to start with it.
+    """
+
+    PAGE = "https://page.example.com/watch/9"
+    MEDIA = "https://media.example.net/film/master.m3u8?tok=1"
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="spotty-page-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        env = mock.patch.dict(os.environ, {
+            "SPOTTYTUBE_SETTINGS": str(self.root / "settings.json")})
+        env.start()
+        self.addCleanup(env.stop)
+        bindir = self.root / "fakebin"
+        bindir.mkdir()
+        self.log = bindir / "runs.json"
+        self.broken = bindir / "page-broken"
+        fakebin.write(bindir, "yt-dlp", (
+            "import pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "here = pathlib.Path(__file__).parent\n"
+            "if '--version' in args:\n"
+            "    print('9999.01.01')\n"
+            "    sys.exit(0)\n"
+            "runs = here / 'runs.json'\n"
+            "runs.write_text((runs.read_text() if runs.exists() else '')\n"
+            " + ' '.join(args) + '\\n')\n"
+            "if (here / 'page-broken').exists()"
+            " and args[-1] == 'https://page.example.com/watch/9':\n"
+            "    print('ERROR: [generic] Unable to extract player data',"
+            " file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+            "if (here / 'media-broken').exists()"
+            " and args[-1].startswith('https://media.example.net/'):\n"
+            "    print('ERROR: unable to download video data:"
+            " HTTP Error 410: Gone', file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+            "if (here / 'refuse').exists() and '--download-sections' in args:\n"
+            "    print('ERROR: this downloader cannot cut a section',"
+            " file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+            "out = pathlib.Path(args[args.index('-o') + 1]"
+            ".replace('%(ext)s', 'mp4'))\n"
+            "out.write_bytes(b'RIFF0000WAVE')\n"
+        ))
+        path = mock.patch.dict(os.environ, {
+            "PATH": bindir.as_posix() + os.pathsep + os.environ["PATH"]})
+        path.start()
+        self.addCleanup(path.stop)
+
+    def runs(self):
+        return [line.split() for line in self.log.read_text().splitlines()]
+
+    def urls(self):
+        return [argv[-1] for argv in self.runs()]
+
+    def referer(self, argv):
+        return argv[argv.index("--referer") + 1]
+
+    def download(self, span=(600, 612), media=None):
+        return sample_tool.ensure_source(self.PAGE, self.root / "cache",
+                                         span=span, media=media)
+
+    def test_a_working_page_never_touches_the_media_url(self):
+        got = self.download(media=self.MEDIA)
+        self.assertEqual(self.urls(), [self.PAGE])
+        self.assertEqual(got.offset, 599.0)
+        self.assertFalse(got.fallback)
+
+    def test_the_media_url_is_tried_once_the_page_will_not_extract(self):
+        self.broken.write_text("1")
+        got = self.download(media=self.MEDIA)
+        # Ranged on both, because a range is what the job asked for; the whole
+        # file is the last resort, not the second step.
+        self.assertEqual(self.urls(), [self.PAGE, self.MEDIA])
+        self.assertTrue(Path(got.path).is_file())
+        self.assertEqual(got.offset, 599.0)
+        self.assertFalse(got.fallback)
+
+    def test_the_whole_file_is_only_asked_for_after_both_urls_refuse_a_range(self):
+        self.broken.write_text("1")
+        (self.root / "fakebin" / "refuse").write_text("1")
+        argv = self.download(media=self.MEDIA)
+        self.assertEqual(self.urls(),
+                         [self.PAGE, self.MEDIA, self.PAGE, self.MEDIA])
+        self.assertTrue(argv.fallback)
+        self.assertEqual(argv.offset, 0.0)
+
+    def test_a_range_tells_ffmpeg_where_the_request_came_from(self):
+        # ffmpeg fetches the segments itself and does not inherit the
+        # extractor's headers, so the cut carries the page's origin or the CDN
+        # answers 410 to every segment.
+        self.download()
+        self.assertEqual(self.referer(self.runs()[-1]),
+                         "https://page.example.com/")
+
+    def test_the_media_url_carries_the_page_as_its_referer(self):
+        self.broken.write_text("1")
+        self.download(media=self.MEDIA)
+        argv = self.runs()[-1]
+        self.assertEqual(argv[-1], self.MEDIA)
+        self.assertEqual(self.referer(argv), "https://page.example.com/")
+
+    def test_a_whole_file_download_leaves_the_extractor_alone(self):
+        # The extractor sets its own Referer for a plain download. Overriding it
+        # with the page's origin is not the tool's business and can break a site
+        # whose extractor asks for a different one.
+        self.download(span=None)
+        self.assertNotIn("--referer", self.runs()[-1])
+
+    def test_the_error_is_about_the_last_url_tried(self):
+        # Both dead: the message the user reads must come from the last attempt,
+        # not from the page that was given up on first.
+        self.broken.write_text("1")
+        (self.root / "fakebin" / "media-broken").write_text("1")
+        with self.assertRaises(RuntimeError) as caught:
+            self.download(media=self.MEDIA)
+        self.assertIn("410", str(caught.exception))
+        self.assertNotIn("Unable to extract", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

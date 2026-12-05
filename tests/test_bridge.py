@@ -331,6 +331,27 @@ class TestSample(ServerCase):
         self.assertEqual(status, 400)
         self.assertIn("mode", body["error"])
 
+    # -- the page's own media URL -------------------------------------------
+
+    def test_a_media_url_reaches_the_tool_after_the_page(self):
+        # The widget sends the page it is on and, when the player was fed a
+        # playlist, that playlist too. The tool decides which one it needs.
+        media = "https://media.example.net/film/master.m3u8?tok=1"
+        status, body, _ = self.request("/sample", "POST",
+                                       dict(self.payload, media=media))
+        self.assertEqual(status, 202, body)
+        self.wait_job(body["job_id"])
+        argv = self.args_file.read_text().split("\n")
+        self.assertEqual(argv[argv.index("--url") + 1], self.payload["url"])
+        self.assertEqual(argv[argv.index("--media") + 1], media)
+
+    def test_a_media_url_that_is_not_a_url_is_rejected(self):
+        status, body, _ = self.request("/sample", "POST",
+                                       dict(self.payload, media="file:///etc/passwd"))
+        self.assertEqual(status, 400)
+        self.assertIn("media", body["error"])
+        self.assertFalse(self.args_file.exists(), "tool must not run")
+
     def test_too_long_is_rejected_before_any_download(self):
         payload = dict(self.payload, start="0:00", end="1:30")
         status, body, _ = self.request("/sample", "POST", payload)

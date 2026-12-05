@@ -64,6 +64,7 @@ import sysconfig
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -653,7 +654,22 @@ class Download:
     fallback: bool = False
 
 
-def ensure_source(url, cache_dir, source=None, download_format=None, span=None):
+def _origin(url):
+    """The scheme and host of ``url`` as a Referer, or ``None`` for a file.
+
+    A downloader that fetches the media itself (ffmpeg, whenever a range is
+    cut) does not inherit the extractor's headers. A CDN that checks where the
+    request came from answers 410 to every segment without this, which reads
+    downstream as "the site is broken" rather than "the header was missing".
+    """
+    parts = urlsplit(str(url))
+    if not parts.scheme or not parts.netloc:
+        return None
+    return f"{parts.scheme}://{parts.netloc}/"
+
+
+def ensure_source(url, cache_dir, source=None, download_format=None, span=None,
+                  media=None):
     """Return a :class:`Download`; downloads once and reuses the cache.
 
     ``download_format`` is the yt-dlp ``-f`` selector; it defaults to the
@@ -666,15 +682,21 @@ def ensure_source(url, cache_dir, source=None, download_format=None, span=None):
     minutes on an hour-long film: the segment is what a 12 s sample needs, not
     the other 85 minutes. A downloader that cannot cut a range still gets the
     job done; the result says so with ``fallback``.
+
+    ``media`` is the playlist or file a player was fed, sent along by the page.
+    It is only tried after ``url`` itself fails, because a signed media URL
+    expires and is refused without the page's Referer, while a page URL is
+    neither: a site the downloader can extract always takes the page route.
     """
     path = Path(str(url))
     if path.exists():
         return Download(path)
 
+    page = str(url)
     resolved = resolve_source(source)
-    sid = resolved.identify(url)
+    sid = resolved.identify(page)
     if sid is None:
-        raise ValueError(f"{url!r} does not exist as a file")
+        raise ValueError(f"{page!r} does not exist as a file")
 
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -692,33 +714,43 @@ def ensure_source(url, cache_dir, source=None, download_format=None, span=None):
     base = [str(tool), "--no-warnings", "-f", fmt]
     if node is not None:
         base += ["--js-runtimes", f"node:{node}"]
+    referer = _origin(page)
 
-    def fetch(target, section):
+    def fetch(target, section, target_url, ask_referer):
         cmd = base + ["-o", str(cache_dir / f"{target}.%(ext)s")]
         if section is not None:
             cmd += ["--download-sections", f"*{section[0]:g}-{section[1]:g}"]
-        cmd.append(str(url))
+        if ask_referer and referer:
+            cmd += ["--referer", referer]
+        cmd.append(str(target_url))
         return subprocess.run(cmd, capture_output=True, encoding="utf-8",
                               errors="replace")
 
-    result = fetch(tag, request)
-    downloaded = _downloaded(cache_dir, tag)
-    fallback = False
-    if (result.returncode != 0 or not downloaded) and request is not None:
-        # An older downloader, or an extractor that cannot cut a range, refuses
-        # the flag outright. The whole file still works; it just costs the
-        # download, so fall back to it and report the file's real start time.
-        fallback = True
-        request = None
-        tag = sid
-        result = fetch(tag, None)
-        downloaded = _downloaded(cache_dir, tag)
-    if result.returncode != 0 or not downloaded:
-        detail = (result.stderr or result.stdout).strip().splitlines()
-        tail = detail[-1] if detail else "no output"
-        raise RuntimeError(f"downloader failed: {tail}")
-    return Download(downloaded[0], sid,
-                    request[0] if request is not None else 0.0, fallback)
+    # The page first, the player's own media URL only if the page will not
+    # extract. Both are asked for a range before either is asked for the whole
+    # file: a full download is the last resort, never the second step.
+    urls = [page] if not media or str(media) == page else [page, str(media)]
+    last = None
+    for section in ([request] if request is not None else []) + [None]:
+        target = tag if section is not None else sid
+        if section is None:
+            whole = _downloaded(cache_dir, sid)
+            if whole:
+                return Download(whole[0], sid, 0.0, request is not None)
+        for target_url in urls:
+            # The extractor sets its own Referer for a plain download; only the
+            # range cut (taken by ffmpeg) and a bare media URL need ours.
+            ask = section is not None or target_url != page
+            result = fetch(target, section, target_url, ask)
+            got = _downloaded(cache_dir, target)
+            if result.returncode == 0 and got:
+                offset = section[0] if section is not None else 0.0
+                fallback = section is None and request is not None
+                return Download(got[0], sid, offset, fallback)
+            last = result
+    detail = (last.stderr or last.stdout).strip().splitlines()
+    tail = detail[-1] if detail else "no output"
+    raise RuntimeError(f"downloader failed: {tail}")
 
 
 def _downloaded(cache_dir, tag):
@@ -1369,7 +1401,7 @@ def build_sample(url, start, end, card=None, cache_dir=None,
                  search_roots=None, install=True, source=None, transport=None,
                  tape=None, archive_dir=None, speed=1.0, mode=None,
                  download_format=None, speed_method=None, loudnorm=None,
-                 loudnorm_i=None):
+                 loudnorm_i=None, media=None):
     """Build a segment and (by default) install it on the instrument.
 
     ``start``/``end`` accept ``SS``/``MM:SS``/``HH:MM:SS``. When ``url`` is an
@@ -1450,7 +1482,7 @@ def build_sample(url, start, end, card=None, cache_dir=None,
 
     got = ensure_source(url, cache, source=source,
                         download_format=download_format,
-                        span=(start_s, end_s))
+                        span=(start_s, end_s), media=media)
     media, sid = got.path, got.id
     label = sid or Path(media).stem
     rate_tag = "" if abs(speed - 1.0) < 1e-9 else f"_{speed:g}x"
@@ -1586,6 +1618,9 @@ def main(argv=None):
     parser.add_argument("--source", default=None,
                         help=f"how to identify the URL ({', '.join(sorted(SOURCES))}; "
                              f"default {DEFAULT_SOURCE})")
+    parser.add_argument("--media", default=None,
+                        help="the playlist or file the page's player was fed; "
+                             "tried only if --url cannot be extracted")
     parser.add_argument("--start", help="SS, MM:SS or HH:MM:SS")
     parser.add_argument("--end", help="SS, MM:SS or HH:MM:SS")
     parser.add_argument("--mode", choices=["bump", "append"], default=None,
@@ -1657,7 +1692,7 @@ def main(argv=None):
             transport=args.transport, tape=args.tape, archive_dir=args.archive_dir,
             speed=args.speed, mode=args.mode,
             download_format=args.download_format,
-            speed_method=args.speed_method,
+            speed_method=args.speed_method, media=args.media,
             loudnorm=args.loudnorm, loudnorm_i=args.loudnorm_i,
         )
     except (ValueError, RuntimeError) as error:
