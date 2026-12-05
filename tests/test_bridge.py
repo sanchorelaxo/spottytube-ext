@@ -728,5 +728,83 @@ class TestFolderPicker(TestCards):
         self.assertIsNone(body["folder"])
 
 
+class TestJobStoreConcurrency(unittest.TestCase):
+    """The job store runs a pool of workers, capped by max_threads.
+
+    Unit level: no HTTP, a fake ``run`` that sleeps just long enough for the
+    workers to overlap and records the peak number of jobs in flight. Peak is
+    the property that matters — a pool that serialises looks identical to a
+    pool of four in the job statuses alone.
+    """
+
+    def _store(self, max_threads, sleep=0.05):
+        self.active = 0
+        self.peak = 0
+        self._guard = threading.Lock()
+
+        def fake_run(argv, timeout=None):
+            with self._guard:
+                self.active += 1
+                self.peak = max(self.peak, self.active)
+            time.sleep(sleep)
+            with self._guard:
+                self.active -= 1
+            return subprocess.CompletedProcess(argv, 0, '{"ok": true}\n', "")
+
+        return bridge.JobStore(tool=STUB, max_threads=max_threads, run=fake_run)
+
+    def wait_idle(self, store, timeout=10):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if store.pending() == 0:
+                return
+            time.sleep(0.01)
+        self.fail(f"jobs did not finish within {timeout}s "
+                  f"(pending={store.pending()})")
+
+    def submit(self, store, count):
+        return [store.submit(["sample"], {"n": n}) for n in range(count)]
+
+    def assert_all_done(self, store, ids):
+        for job_id in ids:
+            job = store.get(job_id)
+            self.assertEqual(job["status"], "done", msg=job)
+
+    def test_jobs_run_parallel_up_to_max_threads(self):
+        store = self._store(max_threads=4)
+        ids = self.submit(store, 6)
+        self.wait_idle(store)
+        self.assertEqual(store.max_threads, 4)
+        self.assertEqual(self.peak, 4)
+        self.assertEqual(len(set(ids)), 6, msg=ids)
+        self.assert_all_done(store, ids)
+
+    def test_excess_jobs_queue(self):
+        store = self._store(max_threads=3)
+        ids = self.submit(store, 5)
+        self.wait_idle(store)
+        self.assertEqual(store.max_threads, 3)
+        self.assertEqual(self.peak, 3)
+        self.assert_all_done(store, ids)
+
+    def test_resize_grows_the_pool(self):
+        store = self._store(max_threads=1)
+        store.resize(4)
+        ids = self.submit(store, 4)
+        self.wait_idle(store)
+        self.assertEqual(store.max_threads, 4)
+        self.assertEqual(self.peak, 4)
+        self.assert_all_done(store, ids)
+
+    def test_resize_shrinks_the_pool(self):
+        store = self._store(max_threads=4)
+        store.resize(1)
+        ids = self.submit(store, 3)
+        self.wait_idle(store)
+        self.assertEqual(store.max_threads, 1)
+        self.assertEqual(self.peak, 1)
+        self.assert_all_done(store, ids)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
