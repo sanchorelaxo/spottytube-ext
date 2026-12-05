@@ -796,10 +796,12 @@ def apply_runtime_settings(bridge, cfg):
 
     ``tool_path`` swaps the script the job store shells out to on the *next*
     submit; ``usb_port`` is exported so the next tool subprocess picks it up
-    (sk_usb reads SPOTTY_USB_PORT per call). Nothing restarts.
+    (sk_usb reads SPOTTY_USB_PORT per call); ``max_threads`` resizes the live
+    worker pool. Nothing restarts.
     """
     tool = (cfg.get("tool_path") or "").strip()
     bridge.store.tool = Path(tool) if tool else Path(DEFAULT_TOOL)
+    bridge.store.resize(int(cfg["max_threads"]))
     port = (cfg.get("usb_port") or "").strip()
     if port:
         os.environ["SPOTTY_USB_PORT"] = port
@@ -844,7 +846,8 @@ class BridgeServer(ThreadingHTTPServer):
     def __init__(self, address, token="", tool=DEFAULT_TOOL, python=None):
         super().__init__(address, Handler)
         self.token = token
-        self.store = JobStore(tool, python=python)
+        self.store = JobStore(tool, python=python,
+                              max_threads=app_settings.load()["max_threads"])
         self.picker = FolderPicker()
 
 

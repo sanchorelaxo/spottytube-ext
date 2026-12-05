@@ -728,6 +728,48 @@ class TestFolderPicker(TestCards):
         self.assertIsNone(body["folder"])
 
 
+class TestMaxThreadsSettings(ServerCase):
+    """``max_threads`` sizes the live job pool, at startup and on save.
+
+    The settings file is pinned to a shared temp path for the whole run, so the
+    resize test saves and restores it; the startup test runs first (alphabetical
+    order) and sees the schema default.
+    """
+
+    def test_bridge_starts_with_default_pool(self):
+        self.assertEqual(self.server.store.max_threads,
+                         bridge.app_settings.FIELDS["max_threads"]["default"])
+
+    def test_bridge_starts_from_the_saved_pool_size(self):
+        """A bridge started on a saved max_threads sizes its pool from it."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            bridge.app_settings.save(
+                dict(bridge.app_settings.defaults(), max_threads=2), path)
+            with mock.patch.dict(os.environ, {"SPOTTYTUBE_SETTINGS": str(path)}):
+                server = bridge.make_server("127.0.0.1", 0, STUB)
+            try:
+                self.assertEqual(server.store.max_threads, 2)
+            finally:
+                server.server_close()
+
+    def test_saving_max_threads_resizes_live_pool(self):
+        original = bridge.app_settings.load()
+        try:
+            self.request("/settings", method="POST", body={"max_threads": 1})
+            self.assertEqual(self.server.store.max_threads, 1)
+            self.request("/settings", method="POST", body={"max_threads": 5})
+            self.assertEqual(self.server.store.max_threads, 5)
+            # A rejected value must not resize: 0 is below the minimum.
+            status, body, _ = self.request("/settings", method="POST",
+                                           body={"max_threads": 0})
+            self.assertEqual(status, 400, body)
+            self.assertEqual(self.server.store.max_threads, 5)
+        finally:
+            bridge.app_settings.save(original)
+
+
 class TestJobStoreConcurrency(unittest.TestCase):
     """The job store runs a pool of workers, capped by max_threads.
 
