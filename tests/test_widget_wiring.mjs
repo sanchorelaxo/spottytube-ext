@@ -1143,3 +1143,42 @@ test("the settings panel builds its select from playerChoices", () => {
 // A page the browser has not granted the content script gets no panel, and an
 // extension cannot ask from the page itself. The toolbar popup is a user
 // gesture on the active tab, so it is the one place that can ask.
+
+test("the manifest lets the popup read the tab URL and ask for host access", () => {
+  assert.ok((manifest.permissions || []).includes("activeTab"),
+    "tabs.query only returns the active tab's URL under activeTab");
+  // Open to all sites by decision: no grant to click on a fresh install.
+  assert.ok((manifest.host_permissions || []).includes("*://*/*"));
+  // Still declared optional, because permissions.request() throws for a
+  // permission the manifest does not offer as optional.
+  assert.ok((manifest.optional_host_permissions || []).includes("*://*/*"));
+});
+
+test("siteOrigin turns a page URL into the pattern a grant needs", () => {
+  const src = popup.match(/function siteOrigin\([^)]*\) \{[\s\S]*?\r?\n\}/);
+  assert.ok(src, "could not extract siteOrigin() from popup.js");
+  const siteOrigin = new Function(src[0] + "\nreturn siteOrigin;")();
+  // Each page must reduce to its own host, not to the registrable domain, so a
+  // grant for www.one does not hand over the whole site.
+  assert.equal(siteOrigin("https://www.nfb.ca/film/x/"), "https://www.nfb.ca/*");
+  assert.equal(siteOrigin("https://rumble.com/v123-title.html"), "https://rumble.com/*");
+  assert.equal(siteOrigin("https://player.example.net/video1/x"), "https://player.example.net/*");
+  assert.equal(siteOrigin("http://127.0.0.1:8798/plain.html"), "http://127.0.0.1:8798/*");
+  // Nothing a grant can name.
+  assert.equal(siteOrigin("chrome://extensions"), null);
+  assert.equal(siteOrigin("about:blank"), null);
+  assert.equal(siteOrigin("not a url"), null);
+  assert.equal(siteOrigin(undefined), null);
+});
+
+test("the popup offers the grant only when the page is out of reach", () => {
+  assert.match(popupHtml, /class="grant"/);
+  assert.match(popupHtml, /class="access"/);
+  assert.match(popup, /chrome\.tabs\.query\(\{ active: true, currentWindow: true \}\)/);
+  assert.match(popup, /chrome\.permissions\.contains\(\{ origins: \[origin\] \}\)/);
+  assert.match(popup, /chrome\.permissions\.request\(\{ origins: \[origin\] \}\)/);
+  // A grant adds host access for one origin only; the reload is what injects
+  // the content script into the tab that is already open.
+  assert.match(popup, /chrome\.tabs\.reload\(tab\.id\)/);
+  assert.match(popup, /^\s*offerSiteAccess\(\);$/m);
+});

@@ -42,7 +42,7 @@
 - Produces: `findVideo() -> Element | null`, `sourceUrl() -> string`, `sourceLabel() -> string`, `sourceKind() -> "youtube"|"vimeo"|"videojs"|"generic"` (a small hostname map plus the video.js feature check, generic fallback). `position()` keeps its name and now reads `findVideo()`.
 - Consumes: nothing new; these are the top-level functions the IIFE already calls at lines 426 and 1200. `sourceKind()` is consumed later by Task 5 (the gear panel), not by the sample path.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add to `tests/test_widget_wiring.mjs`, extracting each function with `extract()` and executing through `new Function` with stubs passed as parameters (the harness pattern already in the file):
 
@@ -64,21 +64,21 @@ test("sourceLabel returns the hostname outside youtube", () => {});
 test("sourceKind is youtube on youtube, vimeo on vimeo, generic otherwise", () => {});
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `cd /home/rjodouin/Documents/git/spottytube-ext && node --test tests/test_widget_wiring.mjs`
 Expected: FAIL with "could not extract findVideo() from content.js" (the `extract()` fail-closed guard) or "function not defined".
 
-- [ ] **Step 3: Implement `findVideo`, `sourceUrl`, `sourceLabel` in `extension/content.js`**
+- [x] **Step 3: Implement `findVideo`, `sourceUrl`, `sourceLabel` in `extension/content.js`**
 
 Replace the `video`, `videoId`, `pageUrl` functions (lines 42-54) with the three functions described in the spec ("What was decided"), re-pointing `position()` (line 56) at `findVideo()`. `sourceUrl()` dispatches: video.js present -> `video.currentSrc || video.src || location.href`; youtube host -> canonical watch URL; else `location.href`. `sourceLabel()`: youtube -> id, else hostname, else "no video".
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `node --test tests/test_widget_wiring.mjs`
 Expected: PASS, and the pre-existing label test (`el.vid` consumed `videoId() || "no video"`) is updated to `sourceLabel()` in the same change.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add extension/content.js tests/test_widget_wiring.mjs
@@ -98,7 +98,7 @@ git commit -m "feat(widget): generalize page-fact layer to findVideo/sourceUrl/s
 - Consumes: `findVideo()` from Task 1.
 - Produces: a mount gate that returns before creating the shadow host when there is no playable video and the page is not YouTube.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `tests/test_widget_wiring.mjs`:
 
@@ -114,21 +114,21 @@ test("content.js gates mounting on findVideo before attaching the shadow host", 
 });
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `node --test tests/test_widget_wiring.mjs`
 Expected: FAIL (matches still youtube-only; no gate present).
 
-- [ ] **Step 3: Implement the manifest match and the gate**
+- [x] **Step 3: Implement the manifest match and the gate**
 
 Set `"matches": ["*://*/*"]` in `manifest.json`. In `content.js`, immediately after the `window.__spottytubeLoaded` guard, return early when `!findVideo()` and the host is not YouTube, before `createPair()` or `host.attachShadow` run.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `node --test tests/test_widget_wiring.mjs`
 Expected: PASS. Then mutation-test the gate: delete it and confirm the bounded-absence test is the one that fails, in a scratch clone (see the spottytube-ext skill's mutation-proofing recipe).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add extension/manifest.json extension/content.js tests/test_widget_wiring.mjs
@@ -148,19 +148,19 @@ git commit -m "feat(widget): inject on all URLs and gate mounting on a playable 
 - Consumes: `findVideo()`/`sourceUrl()` from Task 1; the `cdp.mjs` primitives (`targets`, `rpc`, `evalIn`, `waitForTarget`, `detectBrowser`).
 - Produces: a live drive proving the widget resolves a video.js page's media URL and playback position, reusing the DEBUG/VIDEO/BRIDGE env-knob pattern.
 
-- [ ] **Step 1: Read the Video.js skill before writing detection code**
+- [x] **Step 1: Read the Video.js skill before writing detection code**
 
 Read `.agents/skills/videojs/SKILL.md` (installed via `npx skills add https://github.com/videojs/skills`) for how a video.js 10 player exposes its media (the tech `<video>` element and its source). If the tree copy is absent, reinstall with that command in a fresh checkout.
 
-- [ ] **Step 2: Write a live drive against the video.js test film and a Rumble page**
+- [x] **Step 2: Write a live drive against the video.js test film and a Rumble page**
 
 Copy `e2e/e2e_send.mjs` to `e2e/e2e_other_player.mjs`; change only the flow: for each target (the nfb film page, then a Rumble video page, selected via the existing VIDEO env knob), open the page, wait for the widget, and assert via `evalIn` that `findVideo()` resolves an element and `sourceUrl()` returns a non-empty URL. For the video.js target the media URL is preferred; for Rumble the page URL is the download URL. Do not re-inline the CDP plumbing.
 
-- [ ] **Step 3: Run the drive and record what the downloader accepts**
+- [x] **Step 3: Run the drive and record what the downloader accepts**
 
 Run the drive against the film page and the Rumble page, then confirm which URL actually downloads through the bridge for each (page URL via the dedicated extractor, or media URL via generic) and settle the candidate order in `sourceUrl()` to match. Drop the path that does not download. Note where Rumble's playable `<video>` sits (top-level vs iframe) and whether `findVideo()` needs an embed-aware selector.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add e2e/e2e_other_player.mjs e2e/cdp.mjs
@@ -179,11 +179,11 @@ git commit -m "test(e2e): live drive for a video.js player page"
 **Interfaces:**
 - Consumes: nothing; this task documents Tasks 1-3.
 
-- [ ] **Step 1: Document the supported-page scope without naming any source**
+- [x] **Step 1: Document the supported-page scope without naming any source**
 
 In `README.md` and `INSTALL`, state that the widget works on YouTube and on any page whose audio yt-dlp can download, naming only "YouTube" and "video.js"; refer to every other source as "other HTML5 embed players". Do not add a domain, a path, or a bare URL for any non-YouTube source.
 
-- [ ] **Step 2: Ignore the skill-install artifacts**
+- [x] **Step 2: Ignore the skill-install artifacts**
 
 Append to `.gitignore`:
 
@@ -193,11 +193,11 @@ Append to `.gitignore`:
 skills-lock.json
 ```
 
-- [ ] **Step 3: Recount the test numbers**
+- [x] **Step 3: Recount the test numbers**
 
 Run the node suite and `python3 -m unittest discover -s tests -t .` (the latter must stay green since the bridge/tool changed). If `README.md` documents test counts, recount per-file with dotted module names and update the totals from real runner output.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add README.md INSTALL .gitignore
@@ -218,11 +218,11 @@ git commit -m "docs: multi-player widget scope, no named non-YouTube source"
 - Produces (JS): `playerChoices(field) -> [choice, ...]` returns the choices visible for the current player (`sourceKind()` + `field.choices_by_player`, falling back to `field.choices`).
 - Consumes (JS): `sourceKind()` from Task 1.
 
-- [ ] **Step 1: Probe the downloaders before fixing the map**
+- [x] **Step 1: Probe the downloaders before fixing the map**
 
 Run `yt-dlp -F <url>` against one representative URL per named player (YouTube, Vimeo, and one muxed-only page -- TikTok/Instagram/X/Facebook/Rumble). Record which expose a separate audio-only stream (full three-choice list) and which only offer muxed media (`bestaudio` alone). The map is this probe's output, not a guess; a player with audio-only DASH streams may keep the full list.
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 ```python
 # tests/test_settings.py (unittest.TestCase)
@@ -242,26 +242,47 @@ test("playerChoices shows the full list on youtube, bestaudio-only elsewhere", (
 test("playerChoices falls back to field.choices for an unknown player", () => {});
 ```
 
-- [ ] **Step 3: Run to verify they fail**
+- [x] **Step 3: Run to verify they fail**
 
 Run: `node --test tests/test_widget_wiring.mjs`, then `python3 -m unittest discover -s tests -t .`
 Expected: FAIL (`choices_by_player` missing; `playerChoices` not extractable).
 
-- [ ] **Step 4: Implement the map and the filter**
+- [x] **Step 4: Implement the map and the filter**
 
 In `tools/settings.py`, add `"choices_by_player"` to the `download_format` field, keyed by player key (from the probe) to a subset of the `choices` values; `choices` stays the canonical full list, so `_coerce`, `defaults()` and validation are untouched. In `extension/content.js`, add the top-level `playerChoices(field)` and make the gear panel's select builder (the download-format / select path around lines 700-780) call it instead of reading `field.choices` directly.
 
-- [ ] **Step 5: Run both suites to verify they pass**
+- [x] **Step 5: Run both suites to verify they pass**
 
 Run the node suite and the Python suite. Expected: PASS, and the existing settings-validate/select tests stay green (the map rides in `schema_json()` without changing `_coerce`).
 
-- [ ] **Step 6: Drive the panel on two players (optional but cheap)**
+- [x] **Step 6: Drive the panel on two players (optional but cheap)**
 
 Extend the Task 3 live drive (or a one-off CDP pass) to open the gear panel on a YouTube page and one generic page, and assert the Download format select renders three options versus one. Confirms the wiring end to end, not just the pure functions.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add tools/settings.py extension/content.js tests/test_widget_wiring.mjs tests/test_settings.py
 git commit -m "feat(settings): per-player Download format choices driven by sourceKind"
+```
+
+### Task 6: One-click site access from the popup
+
+- [x] **Step 1: Write the failing tests**
+
+`tests/test_widget_wiring.mjs`: the manifest carries `activeTab` (the only way `tabs.query` returns the active tab's URL) and `*://*/*` in `host_permissions`; `siteOrigin()` reduces a page URL to `scheme://host/*` and returns `null` for `chrome:`, `about:` and unparseable text; the popup renders the grant section and calls `permissions.contains`, then `permissions.request` for that one origin, then `tabs.reload`.
+
+- [x] **Step 2: Implement**
+
+`extension/manifest.json`: `activeTab` in `permissions`, `*://*/*` in `host_permissions` (open to all sites, decision taken after the first draft), and the same pattern kept in `optional_host_permissions` so the popup can still re-request an origin the user withheld from the extensions page; a request for a permission that is not declared optional throws, which is why it is listed in both places. `extension/popup.js`: `siteOrigin(url)` and `offerSiteAccess()`, called at popup open; `extension/popup.html`: a hidden `.access` section with a `.grant` button. The grant is one origin, and the reload is what injects the content script into the tab that is already open.
+
+- [x] **Step 3: Document the two paths**
+
+README `### Site access` under "Using the widget", INSTALL `Step 4b`. Both state that the manifest ships `*://*/*` in `host_permissions`, so there is no grant to click; that the popup's Allow this site button only shows when a site was withheld; and that a video-less page still shows no panel. Neither names an unverified site as supported.
+
+- [x] **Step 4: Commit**
+
+```bash
+git add extension/manifest.json extension/popup.js extension/popup.html tests/test_widget_wiring.mjs README.md INSTALL
+git commit -m "feat(popup): grant site access for the current page in one click"
 ```

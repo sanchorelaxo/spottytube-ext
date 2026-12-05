@@ -9,6 +9,12 @@ A browser extension (Chrome / Brave / Chromium, Manifest V3) that puts a small
 panel on a video page and hands the video URL plus a start/end range to
 `tools/sample_tool.py`, which cuts the clip and puts it on a Spotykach tape.
 
+The panel appears on any page with a playable `<video>`; a page without one gets
+no panel and no DOM footprint at all. What it sends is the page URL, except when
+a video.js player is in charge: there the resolved media URL is sent, because
+the page URL alone would not name the file. Everything else is yt-dlp's job, and
+it understands far more sites than this extension knows about.
+
 A browser cannot start a process, so this is two pieces:
 
     extension/   the widget on the page (no host access beyond 127.0.0.1)
@@ -176,9 +182,40 @@ on its own within a minute; the tool re-enters it whenever a node is gone.
 
 ## Using the widget
 
-The panel appears on `youtube.com/watch`, `/shorts/` and `/live/` pages (add
-match patterns to `extension/manifest.json` for other sites; the rest of the
-pipeline needs no change).
+The panel appears on YouTube `watch`, `/shorts/` and `/live/` pages, on a page
+driven by a video.js player, and on any other HTML5 embed player whose audio
+yt-dlp can download; a page with no playable `<video>` gets no panel and no DOM
+footprint at all. The injection match list is `*://*/*`, so a new site needs no
+edit to `extension/manifest.json` and nothing changes in the bridge or the
+pipeline. What it sends is the page URL, except where a video.js player is in
+charge: there the resolved media URL is sent, because the page URL alone does
+not name the file.
+
+### Site access
+
+The manifest ships with access to all sites (`*://*/*`), so the panel appears on
+any page with a playable video and there is no grant to click. That also means
+there is no allow-list to keep in sync when you want to try another site.
+
+What has been driven for real so far: youtube.com, rumble.com, a plain page
+whose player is video.js, and a generic HTML5 embed. Everything else rides the
+same code path, but has not been run.
+
+Two things can still get in the way.
+
+- **A site withheld by you.** The extensions page can set SpottyTube back to
+  "on click" or "on specific sites"; that site then gets no panel, and nothing
+  inside the page can ask for it. Open the page, click the SpottyTube button in
+  the toolbar, and press **Allow this site**: the popup grants just that origin
+  (scheme, host and port), reloads the tab, and the panel appears. The button
+  only shows when the origin is out of reach.
+- **Changing the list rather than the grant.** The match list is one array in
+  `extension/manifest.json` (`host_permissions` and `content_scripts.matches`).
+  Narrowing it to named sites is one edit plus Reload on the extensions page; a
+  pattern's host can only be `*`, `*.domain` (subdomains, not the bare domain),
+  or one exact host.
+
+Neither setting makes a panel appear on a page without a playable video.
 
 - **SET START / SET END** button, one press per index: the first click stores
   the player's current position as the in-point, the second click stores the
@@ -297,11 +334,15 @@ means "use the built-in default".
 
 ### Audio pipeline
 
-- `download_format` (`bestaudio`) — the yt-dlp format selector used when the
+- `download_format` (`bestaudio/best`) — the yt-dlp format selector used when the
   source is downloaded. m4a/AAC is usually the highest-quality audio a video
   page offers, webm/Opus is the common alternative, and plain `bestaudio` lets
-  the downloader pick. Applies to the next download. Suggested: leave it unless
-  something downstream handles one of the containers badly.
+  the downloader pick. The default `bestaudio/best` reads "take audio-only when
+  the page offers it, otherwise download the whole file", which is the only
+  value that works on a page serving one combined file. The gear panel offers
+  the selectors that fit the player in front of you. Applies to the next
+  download. Suggested: leave it unless something downstream handles one of the
+  containers badly.
 - `loudnorm` (`off`) — runs ffmpeg `loudnorm` inside the cut chain, so every
   sample lands on the tape at the same perceived volume. One more stage in the
   chain, not an extra ffmpeg run, and the dynamics of quiet passages survive at
@@ -616,10 +657,10 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 505 python tests
+    python3 -m unittest discover -s tests -t . -v       # 518 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
-                tests/test_widget_wiring.mjs            # 106 widget tests
+                tests/test_widget_wiring.mjs            # 125 widget tests
 
 `-t .` matters: without it the modules import top-level and `tests/__init__.py`
 never runs, so the suite reads your real settings file instead of the pinned
@@ -684,21 +725,25 @@ both suites on Ubuntu and on Windows for every push and pull request.
   folder** (`tools/folder_dialog.py`) with fake programs: tkinter on Windows,
   zenity then kdialog then tkinter on Linux, a cancel printing nothing, and
   exit 2 with the reason when there is no dialog to show.
-- `tests/test_settings.py` — 48 tests: every schema field carries hover help
+- `tests/test_settings.py` — 57 tests: every schema field carries hover help
   and its constraints, a missing/corrupt/partial file degrades to defaults per
   key, validation enforces select choices, number ranges and cross-field rules
   (speed envelope, MIDI channels differ, `tool_path` ends in `.py`), saves are
   atomic round-trips, and `SPOTTYTUBE_SETTINGS` overrides the path. Three of
   them read the README back: every schema key has exactly one bullet in
   `## Settings`, each key sits under its own schema section and default, so the
-  prose and the panel cannot drift apart.
+  prose and the panel cannot drift apart. The per-player Download format map is
+  pinned both ways as well: every player key the widget can report has an entry,
+  every listed selector is one of the field's real choices and survives
+  `_coerce`, each list keeps the universal whole-file fallback, and
+  `schema_json()` carries the map to the panel.
 - `tests/test_stdlib_only.py` — 2 tests: an AST scan proving every `.py`
   under `tools/` and `bridge/` imports only the standard library (or a
   sibling first-party module by bare stem), with non-vacuity floors so a
   scan that walked nothing fails instead of passing forever, plus a tree
   walk that fails on `package.json`, `node_modules/` or a `jsdom` reference
   so the node harness stays plain `node --test`.
-- `tests/test_sample_tool.py` — 145 tests: time parsing, generic source ids,
+- `tests/test_sample_tool.py` — 149 tests: time parsing, generic source ids,
   transport choice, and placement on the tape chain against a real directory
   tree (bump cascades across tapes, append finds the first free slot, only a
   full Y/6 archives to the card root, read-back check, partial tapes), plus
@@ -765,8 +810,13 @@ both suites on Ubuntu and on Windows for every push and pull request.
   0.25x-2x, the `1.00x` label, stored length, snap on/off, and restoring a
   saved slider. `tests/test_selection.mjs` covers the pair state machine and
   the countdown model (decrement, 5 s danger window, 500 ms flash phase,
-  expiry). `tests/test_widget_wiring.mjs` guards the contract between
-  `content.js` and the files it loads: script order in the manifest, the slider
+  `tests/test_widget_wiring.mjs` guards the contract between `content.js`
+  and the files it loads: the page-fact layer (`findVideo` preferring the
+  video.js tech, then YouTube's element, then any `<video>`; `sourceUrl`
+  preferring a player's media URL and falling back to the page; `sourceLabel`
+  and `sourceKind`), the activation gate that keeps a video-less page free of
+  a shadow host, the widened `*://*/*` injection, `playerChoices` narrowing
+  the Download format list per player, the slider
   range, the snap control, `speed` in the sample payload, `playbackRate`
   polling, persistence, the countdown wiring (arm on in-point, auto
   out-point on elapse, flash classes, teardown), the settings panel (row
@@ -778,7 +828,9 @@ both suites on Ubuntu and on Windows for every push and pull request.
   per row, and `syncCards` offers a folder only when nothing else can take a
   sample) and the toolbar popup (one storage key for the show switch,
   `/stop`, Start through the registered helper or the steps by hand when it
-  is missing, no bridge text through `innerHTML`).
+  is missing, no bridge text through `innerHTML`, and the one-click site grant:
+  the tab URL reduced to its origin pattern, granted only when the popup does
+  not already hold it, then a reload of that tab).
 
 Nothing touches the network. The ffmpeg conversion tests skip themselves only
 when ffmpeg is not on the machine; the rest always runs.

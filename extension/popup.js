@@ -28,6 +28,9 @@ const el = {
   dot: $(".dot"),
   state: $(".state"),
   card: $(".card"),
+  access: $(".access"),
+  accessText: $(".access-text"),
+  grant: $(".grant"),
   actions: $(".actions"),
   restart: $(".restart"),
   stop: $(".stop"),
@@ -245,6 +248,67 @@ async function stopBridge() {
 
 el.ver.textContent = "v" + chrome.runtime.getManifest().version;
 
+// --- site access -----------------------------------------------------------
+// The panel only exists on a page the browser has given this extension access
+// to, and an extension cannot ask from the page itself. The toolbar popup IS a
+// user gesture on the active tab, so it is the place the question can be asked:
+// one click turns the current site into a nameable origin pattern, grants just
+// that origin, and reloads the tab so the content script is injected into it.
+
+function siteOrigin(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch (e) {
+    return null;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  return u.protocol + "//" + u.host + "/*";
+}
+
+async function offerSiteAccess() {
+  let tab;
+  try {
+    [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  } catch (e) {
+    return;
+  }
+  const origin = tab && tab.url ? siteOrigin(tab.url) : null;
+  if (!origin) {
+    el.access.hidden = true;
+    return;
+  }
+  let held = false;
+  try {
+    held = await chrome.permissions.contains({ origins: [origin] });
+  } catch (e) {
+    el.access.hidden = true;
+    return;
+  }
+  if (held) {
+    el.access.hidden = true;
+    return;
+  }
+  el.accessText.textContent = "SpottyTube has no access to " + new URL(tab.url).host
+    + ", so the panel cannot appear on this page.";
+  el.access.hidden = false;
+  el.grant.addEventListener("click", async () => {
+    let granted = false;
+    try {
+      granted = await chrome.permissions.request({ origins: [origin] });
+    } catch (e) {
+      granted = false;
+    }
+    if (!granted) {
+      el.accessText.textContent = "Access to " + new URL(tab.url).host + " was not granted.";
+      return;
+    }
+    el.accessText.textContent = "Allowed. Reloading the page…";
+    await chrome.tabs.reload(tab.id);
+    window.close();
+  });
+}
+
 chrome.storage.local.get([SHOW_KEY], (saved) => {
   el.show.checked = saved[SHOW_KEY] !== false;
 });
@@ -258,3 +322,4 @@ el.restart.addEventListener("click", restartBridge);
 el.launch.addEventListener("click", startBridge);
 
 refresh();
+offerSiteAccess();

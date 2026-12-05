@@ -54,6 +54,23 @@ range. On success the last stdout line is `JOB_ID: <id>`.
   rpc, `evalIn`, and `detectBrowser`.
 - e2e_send.mjs — seek, SET START, seek, SET END, click Send to deck, print the
   bridge job id. Imports the primitives from cdp.mjs instead of inlining them.
+- brave_live.mjs — attach to YOUR browser with YOUR logged-in tabs, over CDP on
+  :9222. Prints an `EXT:` line per extension service worker, then probes every
+  open http(s) tab for `#spottytube-host` (`hosts` above 1 means two panels are
+  mounted, i.e. two copies of the extension), reads the panel's `.vid` label,
+  and on the first tab that has a panel clicks the gear and prints every
+  settings row (`ROW:` lines with a select's option count). Reloads a tab when
+  `RELOAD` is 1 (default), because a tab opened before the extension was loaded
+  cannot have a panel. `URL=<page>` opens that page first and probes only it.
+  Exit 0 = a panel was found, 3 = none, 4 = no debug port / no SpottyTube
+  service worker. Do not use `chrome.permissions.contains` here to explain a
+  missing panel: Brave reports false for a site that visibly has one.
+- brave_live.sh — the port check and the one-time relaunch line for
+  `brave_live.mjs`. `./e2e/brave_live.sh --restart` quits Brave (SIGTERM, so
+  the session is written), relaunches it with `--remote-debugging-port`,
+  `--load-extension` and `--restore-last-session`, then runs the probe. A debug
+  port cannot be switched on in a running browser; that relaunch is the cost of
+  using the real profile instead of a fixture.
 - e2e_settings_effect.mjs — the "did this setting change the sample?" template:
   open the real settings panel, write one value to one field, Save, confirm the
   bridge persisted it, sample the range, then repeat with a second value and
@@ -126,6 +143,52 @@ result:
 
 The result's `installed` and `transport` fields are the write-path verdicts;
 confirm physically on the instrument before trusting them alone.
+
+## Sampling a page that is not YouTube
+
+The widget mounts on any page with a playable `<video>`. It sends the page URL,
+except under a video.js player, where it sends the resolved media URL. Both
+paths are proven by `e2e_other_player.mjs` against local fixtures, so a run needs
+no vendor account, no login and no working network:
+
+    # 1. fixtures; media.mp4 is generated on first run by ffmpeg
+    python3 e2e/fixtures/serve.py 8798
+
+    # 2. the demo browser from "Run standalone", then
+    node e2e/e2e_other_player.mjs                                    # video.js
+    VIDEO=http://127.0.0.1:8798/plain.html node e2e/e2e_other_player.mjs
+
+What the fixtures are for:
+
+- `fixtures/videojs.html` loads the real video.js library from its CDN and lets
+  it build the player DOM. The widget detects the `.vjs-tech` element that
+  library creates, so this exercises the library's real output rather than a
+  hand-written class name.
+- `fixtures/plain.html` is a bare `<video src>` page: the generic branch, where
+  the page URL goes to the bridge and yt-dlp finds the file itself (its `html5`
+  extractor does).
+- `fixtures/serve.py` answers Range requests with `206` and `Content-Range`. A
+  stock `http.server` answers `200` with no `Accept-Ranges`, `video.seekable`
+  stays empty, and a seek assertion would then pass for the wrong reason.
+
+Output lines: `BROWSER:`, `PAGE:` (readyState, videos, tech, currentSrc,
+seekable, duration), `HOST:`, `PANEL:`, `AFTER SET:`, `PAYLOAD:`, `RESPONSE:`.
+`PAYLOAD` is the body the widget actually posted.
+
+| var   | meaning                                   | default                        |
+|-------|-------------------------------------------|--------------------------------|
+| DEBUG | CDP endpoint of the test browser          | http://127.0.0.1:9333          |
+| VIDEO | page to open                              | http://127.0.0.1:8798/videojs.html |
+| START | in-point, seconds                         | 1                              |
+| END   | out-point, seconds                        | 3                              |
+
+Exit codes: 0 payload captured, 2 Send stayed disabled (bridge unreachable), 3
+no widget on the page, 4 the page never loaded.
+
+A muxed-only page is the case that used to fail: a direct media URL exposes one
+combined stream, and an audio-only selector is refused there. Every configured
+selector now ends in a `/best` fallback, so a saved
+`bestaudio[ext=m4a]/bestaudio` still resolves instead of erroring out.
 
 ## Gotchas learned the hard way
 

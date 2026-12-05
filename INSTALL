@@ -97,7 +97,10 @@ extension folder is the one that contains manifest.json.
 Step 4 - check that it works
 ----------------------------
 
-Open any video page. A small SpottyTube panel appears in the bottom right.
+Open a page that plays video: YouTube (a watch, /shorts/ or /live/ page), a page
+whose player is video.js, or any other HTML5 embed player whose audio yt-dlp can
+download. A small SpottyTube panel appears in the bottom right. A page with no
+playable <video> gets no panel at all, not even a hidden one.
 
   green dot   the bridge is up and something can take a sample
   red dot     no bridge, or no instrument and no card to write to
@@ -114,8 +117,32 @@ SpottyTube.
 If you are updating an extension you already loaded: open the extensions page
 (chrome://extensions or brave://extensions), find SpottyTube and press the
 reload arrow on its card. Then reload your video page. The panel title shows
-the version it is running (0.1.2 handles the unit leaving transfer mode), so you can tell an
+the version it is running (0.2.0 is the one that runs the panel on any video
+page and offers the per-site grant below), so you can tell an
 old copy from a new one.
+
+Step 4b - if the panel does not appear on a site with video
+------------------------------------------------------------
+
+The manifest already asks for access to all sites, so there is normally nothing
+to grant: open a page with a video and the panel is there.
+
+If a site still shows no panel, the browser is withholding it. Nothing inside
+the page can fix that, so:
+
+One click: open the page, click the SpottyTube button in the toolbar. When the
+extension has no access, the popup says so and shows Allow this site. Press it.
+The popup grants just that site's origin, reloads the tab and the panel
+appears. One click per site, remembered from then on.
+
+By hand: open chrome://extensions (or brave://extensions), find SpottyTube,
+press Details, then Site access, then On specific sites, then Add, and type the
+site name. Same grant, typed instead of clicked.
+
+Either way, a page with no playable video still shows no panel. To try a site
+that is not on your list, note that a match pattern's host can only be `*`,
+`*.domain` (subdomains, not the bare domain), or one exact host; there is no
+"any host ending in" form.
 
 Step 5 - pick your browser (optional)
 -------------------------------------
