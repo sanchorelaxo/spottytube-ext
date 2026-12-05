@@ -7,6 +7,11 @@
 (() => {
   "use strict";
   if (window.__spottytubeLoaded) return;
+  // The manifest injects on every URL, so most pages have nothing to play. A
+  // page without a playable video must leave no DOM footprint at all: return
+  // before the pair is built or the shadow host is attached. YouTube is exempt
+  // because its player element can appear after the document settles.
+  if (!findVideo() && !isYouTube()) return;
   window.__spottytubeLoaded = true;
 
   const pair = window.SpottySelection.createPair();
@@ -39,8 +44,12 @@
 
   // --- page facts ---------------------------------------------------------
 
-  const video = () => document.querySelector("video.html5-main-video") || document.querySelector("video");
+  function isYouTube() {
+    return /(^|\.)youtube\.com$/.test(location.hostname);
+  }
 
+  // The YouTube video id, parsed from the query or a shorts/live/embed path.
+  // Only YouTube has an id; every other page is labelled by its hostname.
   function videoId() {
     const fromQuery = new URLSearchParams(location.search).get("v");
     if (fromQuery) return fromQuery;
@@ -48,13 +57,55 @@
     return shorts ? shorts[1] : null;
   }
 
-  function pageUrl() {
-    const id = videoId();
-    return id ? `https://www.youtube.com/watch?v=${id}` : location.href;
+  // The first element that can actually play. A video.js player marks its tech
+  // element, YouTube has its own, and everything else is a plain <video>. This
+  // is the single source of truth for both "is there a video" and "where is
+  // playback".
+  function findVideo() {
+    return document.querySelector("video.vjs-tech")
+      || document.querySelector("video.html5-main-video")
+      || document.querySelector("video");
+  }
+
+  function isVideoJs() {
+    return !!(document.querySelector(".video-js") || document.querySelector("video.vjs-tech"));
+  }
+
+  // What the bridge should hand to the downloader. A video.js player exposes
+  // the resolved media URL, which the generic extractor takes directly; with no
+  // source yet (lazy media) the page URL is the only honest answer. YouTube
+  // keeps its canonical watch URL. Everything else sends the page URL, which
+  // the downloader's own extractor resolves.
+  function sourceUrl() {
+    if (isVideoJs()) {
+      const el = findVideo();
+      return (el && (el.currentSrc || el.src)) || location.href;
+    }
+    if (isYouTube()) {
+      const id = videoId();
+      return id ? `https://www.youtube.com/watch?v=${id}` : location.href;
+    }
+    return location.href;
+  }
+
+  function sourceLabel() {
+    if (isYouTube()) return videoId() || "no video";
+    if (!findVideo()) return "no video";
+    return location.hostname || "no video";
+  }
+
+  // A coarse player key the gear panel keys its per-player choices off. Only
+  // YouTube and Vimeo are named; video.js is feature-detected and every other
+  // HTML5 embed player falls through to the generic default.
+  function sourceKind() {
+    if (isYouTube()) return "youtube";
+    if (/(^|\.)vimeo\.com$/.test(location.hostname)) return "vimeo";
+    if (isVideoJs()) return "videojs";
+    return "generic";
   }
 
   function position() {
-    const el = video();
+    const el = findVideo();
     return el && isFinite(el.currentTime) ? el.currentTime : null;
   }
 
@@ -423,7 +474,7 @@
     el.send.textContent = ui.busy ? "Working\u2026" : sendLabel();
     el.send.title = sendTitle();
 
-    el.vid.textContent = videoId() || "no video";
+    el.vid.textContent = sourceLabel();
     el.panel.classList.toggle("collapsed", ui.collapsed);
     el.fold.innerHTML = ui.collapsed ? "+" : "&#8211;";
     el.bar.style.cursor = "";
@@ -674,6 +725,21 @@
     el.smsg.className = "smsg" + (kind ? " " + kind : "");
   }
 
+  // Which selectors to offer for this player. The bridge sends the per-player
+  // map; a stale bridge, or a kind the schema has never heard of, falls back to
+  // the full list so the select is never empty. The stored value stays even
+  // when this player does not offer it, because a <select> whose value matches
+  // no option shows the FIRST one and Save would rewrite a working choice.
+  function playerChoices(field, keep) {
+    const choices = field.choices || [];
+    const allowed = (field.choices_by_player || {})[sourceKind()];
+    if (!Array.isArray(allowed)) return choices;
+    const shown = choices.filter((choice) => allowed.indexOf(String(choice.value)) !== -1);
+    const held = choices.find((choice) => String(choice.value) === String(keep));
+    if (held && shown.indexOf(held) === -1) shown.push(held);
+    return shown.length ? shown : choices;
+  }
+
   // One settings row: the label carries the schema's help text as its hover
   // description, and the control follows the schema's `control` field.
   function fieldRow(field, value) {
@@ -688,7 +754,7 @@
     let input;
     if (field.control === "select") {
       input = document.createElement("select");
-      (field.choices || []).forEach((choice) => {
+      playerChoices(field, value).forEach((choice) => {
         const opt = document.createElement("option");
         opt.value = String(choice.value);
         opt.textContent = choice.label || String(choice.value);
@@ -1081,7 +1147,7 @@
   // The player is the only thing that knows the rate; everything here just
   // reads it. No page-specific API: any <video> element reports playbackRate.
   function playerRate() {
-    const el = video();
+    const el = findVideo();
     const value = el && el.playbackRate;
     return typeof value === "number" && isFinite(value) && value > 0 ? value : null;
   }
@@ -1197,7 +1263,7 @@
     const reply = await ask({
       type: "sample",
       payload: {
-        url: pageUrl(),
+        url: sourceUrl(),
         start: fmt(s.start),
         end: fmt(s.end),
         speed: rate.state().speed

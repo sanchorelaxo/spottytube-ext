@@ -936,3 +936,210 @@ test("the card list follows every status check and hides for USB", () => {
   assert.match(sync, /type: "cards"/);
   assert.match(extract("refreshStatus"), /await syncCards\(status\)/);
 });
+
+// --- page facts: any page with a playable video -----------------------------
+// The widget is no longer YouTube-only. The page-fact layer is built from the
+// SHIPPED text and run against plain stubs, so a rename or a dropped branch
+// fails here instead of passing against a re-implementation.
+
+function loadPageFacts({ hostname = "example.com", href = "https://example.com/a",
+                          search = "", pathname = "/a", found = {} } = {}) {
+  const document = { querySelector: (sel) => (sel in found ? found[sel] : null) };
+  const location = { hostname, href, search, pathname };
+  const names = ["isYouTube", "videoId", "findVideo", "isVideoJs",
+                 "sourceUrl", "sourceLabel", "sourceKind"];
+  const src = names.map((name) => extract(name)).join("\n");
+  return new Function(
+    "document", "location",
+    src + "\nreturn { findVideo, sourceUrl, sourceLabel, sourceKind, videoId };"
+  )(document, location);
+}
+
+test("findVideo prefers the video.js tech, then YouTube's element, then any video", () => {
+  const vjs = { id: "vjs" }, yt = { id: "yt" }, any = { id: "any" };
+  assert.equal(loadPageFacts({ found: {
+    "video.vjs-tech": vjs, "video.html5-main-video": yt, video: any
+  } }).findVideo().id, "vjs");
+  assert.equal(loadPageFacts({ found: {
+    "video.html5-main-video": yt, video: any
+  } }).findVideo().id, "yt");
+  assert.equal(loadPageFacts({ found: { video: any } }).findVideo().id, "any");
+});
+
+test("findVideo returns null when no video element exists", () => {
+  assert.equal(loadPageFacts({}).findVideo(), null);
+});
+
+test("position reads the element findVideo resolved", () => {
+  const vjs = { id: "vjs", currentTime: 42.5 };
+  const any = { id: "any", currentTime: 7 };
+  const position = new Function(
+    "document", "location",
+    extract("findVideo") + "\n" + extract("position") + "\nreturn position;"
+  )({ querySelector: (sel) => (sel in { "video.vjs-tech": vjs, video: any } ? { "video.vjs-tech": vjs, video: any }[sel] : null) },
+    { hostname: "example.com", href: "https://example.com/a", search: "", pathname: "/a" });
+  assert.equal(position(), 42.5);
+  const none = new Function(
+    "document", "location",
+    extract("findVideo") + "\n" + extract("position") + "\nreturn position;"
+  )({ querySelector: () => null }, { hostname: "example.com" });
+  assert.equal(none(), null);
+});
+
+test("sourceUrl prefers a video.js player's media URL over the page", () => {
+  const tech = { currentSrc: "https://cdn.example.com/film.mp4", src: "https://cdn.example.com/film.webm" };
+  const page = loadPageFacts({ hostname: "player.example.com",
+    href: "https://player.example.com/page",
+    found: { "video.vjs-tech": tech, ".video-js": {} } });
+  assert.equal(page.sourceUrl(), "https://cdn.example.com/film.mp4");
+});
+
+test("sourceUrl falls back to location.href when the video has no src", () => {
+  // Lazy-loaded media: the tech element exists but src/currentSrc are empty, so
+  // the page URL is the only honest answer (never undefined/empty).
+  const tech = { currentSrc: "", src: "" };
+  const page = loadPageFacts({ hostname: "player.example.com",
+    href: "https://player.example.com/page",
+    found: { "video.vjs-tech": tech } });
+  assert.equal(page.sourceUrl(), "https://player.example.com/page");
+});
+
+test("sourceUrl keeps YouTube's canonical watch URL", () => {
+  const yt = { currentTime: 0 };
+  const watch = loadPageFacts({ hostname: "www.youtube.com",
+    href: "https://www.youtube.com/watch?v=abc12345678&t=30s",
+    search: "?v=abc12345678&t=30s", pathname: "/watch",
+    found: { "video.html5-main-video": yt } });
+  assert.equal(watch.sourceUrl(), "https://www.youtube.com/watch?v=abc12345678");
+  const shorts = loadPageFacts({ hostname: "m.youtube.com",
+    href: "https://m.youtube.com/shorts/abc12345678",
+    search: "", pathname: "/shorts/abc12345678" });
+  assert.equal(shorts.sourceUrl(), "https://www.youtube.com/watch?v=abc12345678");
+});
+
+test("sourceUrl sends the page URL on any other player", () => {
+  const page = loadPageFacts({ hostname: "video.example.org",
+    href: "https://video.example.org/clip/9", found: { video: {} } });
+  assert.equal(page.sourceUrl(), "https://video.example.org/clip/9");
+});
+
+test("sourceLabel returns the hostname outside YouTube and the id on it", () => {
+  const yt = loadPageFacts({ hostname: "www.youtube.com",
+    href: "https://www.youtube.com/watch?v=abc12345678",
+    search: "?v=abc12345678", pathname: "/watch",
+    found: { "video.html5-main-video": {} } });
+  assert.equal(yt.sourceLabel(), "abc12345678");
+  const other = loadPageFacts({ hostname: "video.example.org", found: { video: {} } });
+  assert.equal(other.sourceLabel(), "video.example.org");
+});
+
+test("sourceLabel says 'no video' only when there is genuinely none", () => {
+  assert.equal(loadPageFacts({ hostname: "example.com" }).sourceLabel(), "no video");
+});
+
+test("sourceKind is youtube on youtube, vimeo on vimeo, videojs, generic otherwise", () => {
+  assert.equal(loadPageFacts({ hostname: "www.youtube.com" }).sourceKind(), "youtube");
+  assert.equal(loadPageFacts({ hostname: "vimeo.com" }).sourceKind(), "vimeo");
+  assert.equal(loadPageFacts({ hostname: "player.vimeo.com" }).sourceKind(), "vimeo");
+  assert.equal(loadPageFacts({ hostname: "film.example.com",
+    found: { ".video-js": {} } }).sourceKind(), "videojs");
+  assert.equal(loadPageFacts({ hostname: "video.example.org", found: { video: {} } }).sourceKind(), "generic");
+  assert.equal(loadPageFacts({ hostname: "example.com" }).sourceKind(), "generic");
+});
+
+// --- broad injection + the activation gate ----------------------------------
+
+test("the manifest injects the widget on all URLs", () => {
+  assert.ok(manifest.content_scripts[0].matches.includes("*://*/*"),
+    "broad injection is what lets a non-YouTube player mount at all");
+});
+
+test("content.js gates mounting on findVideo before attaching the shadow host", () => {
+  const gate = content.indexOf("if (!findVideo() && !isYouTube()) return;");
+  assert.ok(gate > -1, "the mount gate must exist");
+  assert.ok(gate < content.indexOf("host.attachShadow"),
+    "the gate must run before the shadow host is attached");
+  assert.ok(gate < content.indexOf("createPair()"),
+    "the gate must run before the pair is built");
+
+  // Run the SHIPPED preamble against stubs: an early return mounts nothing, a
+  // fall-through reaches the marker.
+  const start = content.indexOf("if (window.__spottytubeLoaded) return;");
+  const end = content.indexOf("const pair = window.SpottySelection.createPair();");
+  assert.ok(start > -1 && end > start, "the mount preamble must exist");
+  const body = content.slice(start, end);
+  const run = (found, youtube) => new Function(
+    "window", "findVideo", "isYouTube", body + "\nreturn \"mounted\";"
+  )({}, () => found, () => youtube);
+
+  assert.equal(run(null, false), undefined,
+    "a page with no playable video must leave no DOM footprint");
+  assert.equal(run(null, true), "mounted",
+    "YouTube mounts even before its player element exists");
+  assert.equal(run({}, false), "mounted", "a page with a video mounts");
+});
+
+// --- per-player download-format choices --------------------------------------
+// The bridge ships choices_by_player; the panel must not offer a selector the
+// current player cannot satisfy (a muxed-only page has no audio-only stream, so
+// plain bestaudio ERRORS there -- probed with yt-dlp -F on a direct media URL).
+
+const FORMAT_FIELD = {
+  key: "download_format",
+  choices: [
+    { value: "bestaudio/best", label: "robust" },
+    { value: "bestaudio", label: "plain" },
+    { value: "bestaudio[ext=m4a]/bestaudio", label: "m4a" },
+    { value: "bestaudio[ext=webm]/bestaudio", label: "webm" }
+  ],
+  choices_by_player: {
+    youtube: ["bestaudio/best", "bestaudio", "bestaudio[ext=m4a]/bestaudio",
+              "bestaudio[ext=webm]/bestaudio"],
+    vimeo: ["bestaudio/best", "bestaudio", "bestaudio[ext=m4a]/bestaudio",
+            "bestaudio[ext=webm]/bestaudio"],
+    videojs: ["bestaudio/best"],
+    generic: ["bestaudio/best", "bestaudio", "bestaudio[ext=m4a]/bestaudio",
+              "bestaudio[ext=webm]/bestaudio"]
+  }
+};
+
+function playerChoicesFor(kind) {
+  return new Function("sourceKind", extract("playerChoices") + "\nreturn playerChoices;")(
+    () => kind);
+}
+
+test("playerChoices narrows to the player's list without reordering", () => {
+  const values = (kind) => playerChoicesFor(kind)(FORMAT_FIELD).map((c) => c.value);
+  assert.deepEqual(values("videojs"), ["bestaudio/best"]);
+  assert.deepEqual(values("youtube"),
+    ["bestaudio/best", "bestaudio", "bestaudio[ext=m4a]/bestaudio",
+     "bestaudio[ext=webm]/bestaudio"]);
+});
+
+test("playerChoices falls back to the full list for a player with no map", () => {
+  // A stale bridge, or a kind the schema has never heard of, must still render
+  // a usable select instead of an empty one.
+  const all = FORMAT_FIELD.choices.map((c) => c.value);
+  const field = { ...FORMAT_FIELD, choices_by_player: { videojs: ["bestaudio/best"] } };
+  assert.deepEqual(playerChoicesFor("generic")(field).map((c) => c.value), all);
+  const bare = { ...FORMAT_FIELD, choices_by_player: undefined };
+  assert.deepEqual(playerChoicesFor("videojs")(bare).map((c) => c.value), all);
+});
+
+test("playerChoices keeps a stored value the current player does not offer", () => {
+  // Hiding it would make the <select> render the FIRST option and Save would
+  // silently rewrite the stored choice (the Placement-mode/bump bug again).
+  assert.deepEqual(
+    playerChoicesFor("videojs")(FORMAT_FIELD, "bestaudio").map((c) => c.value),
+    ["bestaudio/best", "bestaudio"]);
+});
+
+test("the settings panel builds its select from playerChoices", () => {
+  assert.match(content, /playerChoices\(field, value\)/,
+    "the select branch must use the per-player list, not field.choices directly");
+});
+
+// --- site access: the popup's one-click grant ------------------------------
+// A page the browser has not granted the content script gets no panel, and an
+// extension cannot ask from the page itself. The toolbar popup is a user
+// gesture on the active tab, so it is the one place that can ask.

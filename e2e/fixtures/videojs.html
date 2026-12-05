@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>video.js fixture</title>
+  <link href="https://vjs.zencdn.net/8.16.1/video-js.css" rel="stylesheet">
+</head>
+<body>
+  <!-- A real video.js player: the library replaces this element's internals
+       with a .vjs-tech tech element, which is the DOM shape the widget's
+       video.js branch detects. -->
+  <video id="clip" class="video-js vjs-default-skin" controls preload="auto"
+         width="480" height="320">
+    <source src="media.mp4" type="video/mp4">
+  </video>
+  <script src="https://vjs.zencdn.net/8.16.1/video.min.js"></script>
+  <script>
+    window.player = videojs('clip', { playbackRates: [0.5, 1, 1.5, 2] });
+    document.title = 'video.js fixture (ready)';
+  </script>
+</body>
+</html>
