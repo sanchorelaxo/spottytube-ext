@@ -297,6 +297,15 @@ SCHEMA = [
                 "to the next save without restarting the bridge.",
     },
     {
+        "key": "max_threads", "section": "bridge", "scope": "bridge",
+        "label": "Concurrent jobs", "control": "number",
+        "min": 1, "max": 16, "step": 1, "default": 4,
+        "help": "How many sampling jobs run at once; further jobs queue "
+                "behind them. More threads run more concurrent ffmpeg/aubio "
+                "jobs, at the cost of CPU, cache and tape contention. "
+                "Applied to the running bridge on save.",
+    },
+    {
         "key": "cache_dir", "section": "bridge", "scope": "tool",
         "label": "Download cache directory", "control": "text", "default": "",
         "help": "Where downloads and cut segments are cached. Empty uses "

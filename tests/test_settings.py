@@ -70,6 +70,17 @@ class TestSchema(TempSettingsCase):
                 self.assertLessEqual(field["min"], field["default"])
                 self.assertGreaterEqual(field["max"], field["default"])
 
+    def test_max_threads_defaults_and_bounds(self):
+        """The bridge's concurrency cap: four jobs at once, one to sixteen."""
+        field = st.FIELDS["max_threads"]
+        self.assertEqual(field["default"], 4)
+        self.assertEqual(field["min"], 1)
+        self.assertEqual(field["max"], 16)
+        self.assertEqual(field["step"], 1)
+        self.assertEqual(field["section"], "bridge")
+        self.assertEqual(field["scope"], "bridge")
+        self.assertEqual(field["control"], "number")
+
     def test_defaults_cover_every_key(self):
         self.assertEqual(set(st.defaults()), set(st.KEYS))
         # the short list the user picked, present under its schema key
@@ -205,6 +216,19 @@ class TestValidate(TempSettingsCase):
         self.assertIsInstance(merged["danger_seconds"], int)
         self.assertEqual(merged["flash_ms"], 512)
         self.assertAlmostEqual(merged["loudnorm_i"], -14.3)
+
+    def test_max_threads_coerces_and_refuses_out_of_range(self):
+        """A JSON float rounds to whole threads; zero and absurd values refuse."""
+        merged, errors = st.validate({"max_threads": 4.7})
+        self.assertEqual(errors, [])
+        self.assertEqual(merged["max_threads"], 5)
+        self.assertIsInstance(merged["max_threads"], int)
+        for bad in ({"max_threads": 0}, {"max_threads": -1},
+                    {"max_threads": 64}, {"max_threads": True}):
+            with self.subTest(bad=bad):
+                merged, errors = st.validate(bad)
+                self.assertIsNone(merged)
+                self.assertTrue(errors)
 
     def test_bool_rejected_as_number(self):
         _, errors = st.validate({"danger_seconds": True})
