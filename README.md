@@ -454,7 +454,7 @@ means "use the built-in default".
   example `/dev/ttyACM1` or `COM5`; empty auto-detects the Spotykach. Applied to the next
   save without restarting the bridge. Suggested: set it when a second CDC
   device makes auto-detection pick the wrong node.
-- `max_threads` (`4`) — how many sampling jobs run at once; further jobs queue.
+- `max_threads` (`4`) — how many sampling jobs run at once; further jobs queue. Downloads and cuts overlap; writing to the tape, SD card or USB stays one job at a time.
   More threads run more concurrent ffmpeg/aubio jobs, at the cost of CPU, cache
   and tape contention. Applied to the running bridge on save.
 - `cache_dir` (`""`) — where downloads and cut segments are cached; empty uses
