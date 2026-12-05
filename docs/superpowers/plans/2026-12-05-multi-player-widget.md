@@ -12,8 +12,8 @@
 
 ## Global Constraints
 
-- The bridge, `tools/`, the downloader and the audio pipeline are untouched. Widget-only (`extension/` plus `manifest.json`).
-- No non-YouTube source is named in code, docs, or the manifest match list, except the ones the user named as test targets. "YouTube", "video.js", "Rumble", and "HTML5 embed player" are the only player identifiers that may appear; every other source is covered by the generic default and referenced only as "other HTML5 embed players".
+- The bridge, the downloader and the audio pipeline are unchanged. The only edit under `tools/` is the settings schema in `tools/settings.py` (Task 5 adds a per-player Download-format map); it stays stdlib-only `unittest`-tested and changes no download behaviour. Everything else lives in `extension/` plus `manifest.json`.
+- No non-YouTube source is named in code, docs, or the manifest match list, except the ones the user named as targets. "YouTube", "video.js", "Rumble", "Vimeo", "Facebook", "Instagram", "TikTok", "X", and "HTML5 embed player" are the only player identifiers that may appear; every other source is covered by the generic default and referenced only as "other HTML5 embed players".
 - `findVideo()` is the single source of truth for video detection; `position()` reads from it unchanged.
 - The activation gate must leave no DOM footprint on a page without a playable video.
 - The node widget harness is `node --test tests/test_widget_wiring.mjs`; there is no jsdom and no package.json. New assertions extract shipped function text via `extract()` and execute through `new Function` (re-prepend `"async "` where the body awaits), never re-implement.
@@ -27,6 +27,8 @@
 - **YouTube still canonicalises** — a `/watch` URL with extra params or a `/shorts/` path must still resolve to the canonical watch URL, so the existing behaviour is preserved and its test stays green.
 - **The `.vid` label never shows a raw youtube "no video" on non-YouTube pages** — `sourceLabel()` must return the hostname (or "no video" only when there is genuinely none), so the panel does not mislabel a non-YouTube source.
 - **A Rumble page whose playable video lives inside an iframe** — the top-level document may have no `<video>`, so `findVideo()` must not fail to mount the widget (leaving the user with a dead page) or read a stale element; the live drive proves which element provides playback.
+- **A Download format value saved on YouTube still downloads on a muxed-only player** — the per-player filter must only hide choices, never change what is stored or how yt-dlp is told to fetch; a `prefer m4a` selector falls back to bestaudio on a source with no separate audio stream, so nothing should ever fail because a choice was made elsewhere.
+- **An unknown or no-video page falls back to YouTube's full list** — `sourceKind()` returning `generic` (or an unrecognized host) must show the default full set, not an empty select, so the panel never renders a Download format control with zero options.
 
 ---
 
@@ -37,8 +39,8 @@
 - Test: `tests/test_widget_wiring.mjs`
 
 **Interfaces:**
-- Produces: `findVideo() -> Element | null`, `sourceUrl() -> string`, `sourceLabel() -> string`. `position()` keeps its name and now reads `findVideo()`.
-- Consumes: nothing new; these are the top-level functions the IIFE already calls at lines 426 and 1200.
+- Produces: `findVideo() -> Element | null`, `sourceUrl() -> string`, `sourceLabel() -> string`, `sourceKind() -> "youtube"|"vimeo"|"videojs"|"generic"` (a small hostname map plus the video.js feature check, generic fallback). `position()` keeps its name and now reads `findVideo()`.
+- Consumes: nothing new; these are the top-level functions the IIFE already calls at lines 426 and 1200. `sourceKind()` is consumed later by Task 5 (the gear panel), not by the sample path.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -56,6 +58,10 @@ test("sourceUrl falls back to location.href when the video has no src", () => {}
 
 // sourceLabel() returns the youtube id on youtube, else the hostname, else no video.
 test("sourceLabel returns the hostname outside youtube", () => {});
+
+// sourceKind keys the per-player settings; youtube/vimeo are named, video.js
+// is feature-detected, everything else is generic.
+test("sourceKind is youtube on youtube, vimeo on vimeo, generic otherwise", () => {});
 ```
 
 - [ ] **Step 2: Run to verify they fail**
@@ -196,4 +202,66 @@ Run the node suite and `python3 -m unittest discover -s tests -t .` (the latter 
 ```bash
 git add README.md INSTALL .gitignore
 git commit -m "docs: multi-player widget scope, no named non-YouTube source"
+```
+
+---
+
+### Task 5: Per-player Download-format settings
+
+**Files:**
+- Modify: `tools/settings.py` (the `download_format` field gains a `choices_by_player` map)
+- Modify: `extension/content.js` (add `playerChoices()`; wire the gear panel's select builder to it)
+- Test: `tests/test_widget_wiring.mjs` (sourceKind already added in Task 1), a settings test module for the schema map
+
+**Interfaces:**
+- Produces (Python): `schema_json()` now carries `choices_by_player` on the `download_format` field; every mapped value is a subset of `choices` and every list contains `bestaudio`.
+- Produces (JS): `playerChoices(field) -> [choice, ...]` returns the choices visible for the current player (`sourceKind()` + `field.choices_by_player`, falling back to `field.choices`).
+- Consumes (JS): `sourceKind()` from Task 1.
+
+- [ ] **Step 1: Probe the downloaders before fixing the map**
+
+Run `yt-dlp -F <url>` against one representative URL per named player (YouTube, Vimeo, and one muxed-only page -- TikTok/Instagram/X/Facebook/Rumble). Record which expose a separate audio-only stream (full three-choice list) and which only offer muxed media (`bestaudio` alone). The map is this probe's output, not a guess; a player with audio-only DASH streams may keep the full list.
+
+- [ ] **Step 2: Write the failing tests**
+
+```python
+# tests/test_settings.py (unittest.TestCase)
+def test_download_format_has_per_player_choices(self):
+    field = [f for f in schema_json() if f["key"] == "download_format"][0]
+    by_player = field["choices_by_player"]
+    allowed = {c["value"] for c in field["choices"]}
+    self.assertIn("generic", by_player)          # every non-named player
+    for player, values in by_player.items():
+        self.assertLessEqual(set(values), allowed)   # never invent a selector
+        self.assertIn("bestaudio", values)           # universal floor everywhere
+```
+
+```js
+// tests/test_widget_wiring.mjs
+test("playerChoices shows the full list on youtube, bestaudio-only elsewhere", () => { /* extract playerChoices, stub sourceKind and field */ });
+test("playerChoices falls back to field.choices for an unknown player", () => {});
+```
+
+- [ ] **Step 3: Run to verify they fail**
+
+Run: `node --test tests/test_widget_wiring.mjs`, then `python3 -m unittest discover -s tests -t .`
+Expected: FAIL (`choices_by_player` missing; `playerChoices` not extractable).
+
+- [ ] **Step 4: Implement the map and the filter**
+
+In `tools/settings.py`, add `"choices_by_player"` to the `download_format` field, keyed by player key (from the probe) to a subset of the `choices` values; `choices` stays the canonical full list, so `_coerce`, `defaults()` and validation are untouched. In `extension/content.js`, add the top-level `playerChoices(field)` and make the gear panel's select builder (the download-format / select path around lines 700-780) call it instead of reading `field.choices` directly.
+
+- [ ] **Step 5: Run both suites to verify they pass**
+
+Run the node suite and the Python suite. Expected: PASS, and the existing settings-validate/select tests stay green (the map rides in `schema_json()` without changing `_coerce`).
+
+- [ ] **Step 6: Drive the panel on two players (optional but cheap)**
+
+Extend the Task 3 live drive (or a one-off CDP pass) to open the gear panel on a YouTube page and one generic page, and assert the Download format select renders three options versus one. Confirms the wiring end to end, not just the pure functions.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add tools/settings.py extension/content.js tests/test_widget_wiring.mjs tests/test_settings.py
+git commit -m "feat(settings): per-player Download format choices driven by sourceKind"
 ```
