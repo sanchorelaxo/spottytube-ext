@@ -623,6 +623,86 @@ class TestBuildSample(CardFixture):
                 cache_dir=self.root / "cache", tape="Z", install=False)
 
 
+class TestRangedBuild(CardFixture):
+    """A source the downloader cannot cut still builds, and says so.
+
+    The ranged download is what makes an hour-long film usable: a 12 s sample
+    has no business pulling the other 85 minutes. But the flag is the
+    downloader's to refuse (an older yt-dlp, or an extractor that cannot cut a
+    section), and the fallback is the whole file -- the exact slow path the
+    range exists to avoid. It has to reach the user as a warning instead of
+    looking like a hung job.
+
+    A fake ``yt-dlp`` copies a prepared real WAV to the ``-o`` path, so the
+    shipped subprocess path and the real ffmpeg cut are both exercised.
+    """
+
+    URL = "http://127.0.0.1:8799/film.m3u8"
+
+    def setUp(self):
+        super().setUp()
+        # The beat slice is on by default and warns when a fixture has no
+        # pulse. Off here, so a warning can only be this feature's own.
+        self.settings_file = self.root / "settings.json"
+        self.settings_file.write_text(json.dumps({"slice_to_beat": False}))
+        pin = mock.patch.dict(
+            os.environ, {"SPOTTYTUBE_SETTINGS": str(self.settings_file)})
+        pin.start()
+        self.addCleanup(pin.stop)
+        self.film = self.root / "film.wav"
+        self.film.write_bytes(wav(1, seconds=20.0))
+        bindir = self.root / "fakebin"
+        bindir.mkdir()
+        self.refuse = bindir / "refuse"
+        fakebin.write(bindir, "yt-dlp", (
+            "import pathlib, shutil, sys\n"
+            "args = sys.argv[1:]\n"
+            "here = pathlib.Path(__file__).parent\n"
+            "if '--version' in args:\n"
+            "    print('9999.01.01')\n"
+            "    sys.exit(0)\n"
+            "if '--download-sections' in args and (here / 'refuse').exists():\n"
+            "    print('ERROR: This format does not support sections',"
+            " file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+            "out = pathlib.Path(args[args.index('-o') + 1]"
+            ".replace('%(ext)s', 'wav'))\n"
+            f"shutil.copy({str(self.film)!r}, out)\n"
+        ))
+        path = mock.patch.dict(
+            os.environ,
+            {"PATH": bindir.as_posix() + os.pathsep + os.environ["PATH"]})
+        path.start()
+        self.addCleanup(path.stop)
+
+    def build(self):
+        return sample_tool.build_sample(
+            self.URL, "0:05", "0:07", card=self.root,
+            cache_dir=self.root / "cache", install=False)
+
+    def test_a_ranged_build_warns_about_nothing(self):
+        result = self.build()
+        self.assertIsNone(result.warning)
+        # The section's clock starts at its first second, so the cut lands on
+        # 5 s of the video either way.
+        self.assertAlmostEqual(result.seconds, 2.0, places=2)
+
+    def test_the_whole_file_fallback_reaches_the_user(self):
+        self.refuse.write_text("refuse")
+        result = self.build()
+        self.assertIn("whole file", result.warning)
+        self.assertAlmostEqual(result.seconds, 2.0, places=2)
+
+    def test_a_fallback_and_a_beat_warning_travel_together(self):
+        # Two things can be worth telling the user about in one build; neither
+        # may erase the other.
+        self.settings_file.write_text(json.dumps({"slice_to_beat": True}))
+        self.refuse.write_text("refuse")
+        result = self.build()
+        self.assertIn("whole file", result.warning)
+        self.assertIn("BPM", result.warning)
+
+
 def wav_seconds(path):
     """Length of a plain Spotykach WAV, read from its data chunk."""
     raw = Path(path).read_bytes()
@@ -2252,6 +2332,134 @@ class TestDownloadSelector(unittest.TestCase):
     def test_the_shipped_default_is_used_when_nothing_is_saved(self):
         self.download()
         self.assertEqual(self.selector(), "bestaudio/best")
+
+
+class TestRangedDownload(unittest.TestCase):
+    """A 12 s sample must not download the other 85 minutes of the film.
+
+    nfb streams an 86-minute film over HLS; the whole file is over a gigabyte
+    and takes minutes, and the widget has nothing to show but "downloading and
+    cutting" while it happens. The range is handed to the downloader instead,
+    and probed against the real CDN: a section is sample-exact (a section from
+    590 s and one from 600 s line up at exactly 10.000 s) and 20x cheaper.
+
+    A fake ``yt-dlp`` first on PATH runs the shipped subprocess path; only the
+    binary's behaviour is scripted.
+    """
+
+    URL = "http://127.0.0.1:8799/film.m3u8"
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="spotty-section-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.settings_file = self.root / "settings.json"
+        env = mock.patch.dict(os.environ,
+                              {"SPOTTYTUBE_SETTINGS": str(self.settings_file)})
+        env.start()
+        self.addCleanup(env.stop)
+        bindir = self.root / "fakebin"
+        bindir.mkdir()
+        self.log = bindir / "runs.json"
+        self.fail_on_section = bindir / "refuse"
+        fakebin.write(bindir, "yt-dlp", (
+            "import pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "here = pathlib.Path(__file__).parent\n"
+            "if '--version' in args:\n"
+            "    print('9999.01.01')\n"
+            "    sys.exit(0)\n"
+            "runs = here / 'runs.json'\n"
+            "runs.write_text((runs.read_text() if runs.exists() else '')"
+            " + ' '.join(args) + '\\n')\n"
+            "if '--download-sections' in args and (here / 'refuse').exists():\n"
+            "    print('ERROR: This format does not support sections',"
+            " file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+            "out = pathlib.Path(args[args.index('-o') + 1]"
+            ".replace('%(ext)s', 'mp4'))\n"
+            "out.write_bytes(b'RIFF0000WAVE')\n"
+        ))
+        path = mock.patch.dict(
+            os.environ,
+            {"PATH": bindir.as_posix() + os.pathsep + os.environ["PATH"]})
+        path.start()
+        self.addCleanup(path.stop)
+        self.local = self.root / "local.wav"
+        self.local.write_bytes(wav(1, seconds=1.0))
+
+    def runs(self):
+        return [line.split() for line in self.log.read_text().splitlines()]
+
+    def section(self, argv):
+        return argv[argv.index("--download-sections") + 1]
+
+    def download(self, span=None):
+        return sample_tool.ensure_source(self.URL, self.root / "cache",
+                                         span=span)
+
+    def test_a_range_asks_the_downloader_for_that_range_only(self):
+        got = self.download(span=(909, 921))
+        argv = self.runs()[-1]
+        self.assertIn("--download-sections", argv)
+        self.assertEqual(self.section(argv), "*908-922")
+        self.assertFalse(got.fallback)
+
+    def test_the_range_carries_a_second_of_headroom_each_side(self):
+        self.download(span=(600, 612))
+        self.assertEqual(self.section(self.runs()[-1]), "*599-613")
+
+    def test_a_range_at_the_start_clamps_at_zero(self):
+        self.download(span=(0.5, 12))
+        self.assertEqual(self.section(self.runs()[-1]), "*0-13")
+
+    def test_the_offset_is_the_second_the_file_starts_at(self):
+        got = self.download(span=(909, 921))
+        self.assertTrue(Path(got.path).is_file())
+        self.assertEqual(got.offset, 908.0)
+        # The id the caller gets back is the source id, so the sample on the
+        # deck is named the same whichever range was fetched.
+        self.assertNotIn("_sec_", got.id)
+        self.assertEqual(got.id, Path(got.path).name.split("_sec_")[0])
+
+    def test_no_range_means_the_whole_file_and_a_zero_offset(self):
+        got = self.download()
+        self.assertNotIn("--download-sections", self.runs()[-1])
+        # A whole file starts where it always started, so the seek is the
+        # requested second and nothing shifts it.
+        self.assertEqual(got.offset, 0.0)
+        self.assertFalse(got.fallback)
+
+    def test_two_ranges_do_not_share_one_cached_file(self):
+        first = self.download(span=(100, 112))
+        second = self.download(span=(600, 612))
+        self.assertNotEqual(first.path, second.path)
+        self.assertEqual((first.offset, second.offset), (99.0, 599.0))
+        self.assertEqual(len(self.runs()), 2)
+
+    def test_the_same_range_is_downloaded_once(self):
+        first = self.download(span=(600, 612))
+        again = self.download(span=(600, 612))
+        self.assertEqual(first.path, again.path)
+        self.assertEqual(again.offset, 599.0)
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_a_downloader_that_cannot_cut_a_range_falls_back_to_the_file(self):
+        self.fail_on_section.write_text("refuse")
+        got = self.download(span=(600, 612))
+        self.assertTrue(Path(got.path).is_file())
+        self.assertEqual(got.offset, 0.0)
+        self.assertTrue(got.fallback)
+        self.assertEqual(len(self.runs()), 2)
+        self.assertIn("--download-sections", self.runs()[0])
+        self.assertNotIn("--download-sections", self.runs()[-1])
+
+    def test_a_local_file_is_not_a_fallback(self):
+        # Nothing was downloaded, so there is nothing to warn about: the same
+        # zero offset must not mean "we gave up on the range".
+        got = sample_tool.ensure_source(str(self.local), self.root / "cache")
+        self.assertEqual(got.offset, 0.0)
+        self.assertFalse(got.fallback)
+        self.assertIsNone(got.id)
 
 
 if __name__ == "__main__":

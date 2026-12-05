@@ -614,16 +614,62 @@ def _with_fallback(fmt):
     return f"{fmt}/best"
 
 
-def ensure_source(url, cache_dir, source=None, download_format=None):
-    """Return ``(local_path, id)``; downloads once and reuses the cache.
+SECTION_PAD_SECONDS = 1.0
+
+
+def _section(span):
+    """Bounds for a ranged download, or ``None`` for the whole file.
+
+    ``span`` is ``(start, end)`` in seconds. A second of headroom on each side
+    keeps any filter priming or decoder warm-up out of the cut. Clamped at zero
+    so a sample taken from the first seconds still asks for a legal range.
+    """
+    if not span:
+        return None
+    start, end = (float(value) for value in span)
+    return max(0.0, start - SECTION_PAD_SECONDS), end + SECTION_PAD_SECONDS
+
+
+WHOLE_FILE_WARNING = (
+    "fetched the whole file: this downloader cannot cut a range, so the job "
+    "downloaded all of it instead of just the picked seconds"
+)
+
+
+@dataclass
+class Download:
+    """A source file on disk, and how much of it was fetched.
+
+    ``offset`` is the second the file starts at, so the cut is measured from
+    there: a ranged download begins at its section's first second, a whole
+    file at zero. ``fallback`` is true when the caller asked for a range and
+    the downloader refused it, which is the only case where a job silently
+    costs a whole download instead of a few seconds.
+    """
+
+    path: Path
+    id: str | None = None
+    offset: float = 0.0
+    fallback: bool = False
+
+
+def ensure_source(url, cache_dir, source=None, download_format=None, span=None):
+    """Return a :class:`Download`; downloads once and reuses the cache.
 
     ``download_format`` is the yt-dlp ``-f`` selector; it defaults to the
     ``download_format`` setting, read per call so a settings save applies to the
     next download without a restart.
+
+    ``span`` is the range the caller is about to cut. When it is given the
+    downloader fetches only that part of the stream (``--download-sections``)
+    instead of the whole file, which is the difference between seconds and
+    minutes on an hour-long film: the segment is what a 12 s sample needs, not
+    the other 85 minutes. A downloader that cannot cut a range still gets the
+    job done; the result says so with ``fallback``.
     """
     path = Path(str(url))
     if path.exists():
-        return path, None
+        return Download(path)
 
     resolved = resolve_source(source)
     sid = resolved.identify(url)
@@ -632,30 +678,53 @@ def ensure_source(url, cache_dir, source=None, download_format=None):
 
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cached = sorted(cache_dir.glob(f"{sid}.*"))
-    cached = [p for p in cached if p.suffix not in (".part", ".ytdl")]
+    request = _section(span)
+    tag = sid if request is None else f"{sid}_sec_{request[0]:g}-{request[1]:g}"
+    cached = _downloaded(cache_dir, tag)
     if cached:
-        return cached[0], sid
+        return Download(cached[0], sid,
+                        request[0] if request is not None else 0.0)
 
     fmt = _with_fallback(download_format or st_settings.load().get("download_format")
                          or st_settings.defaults()["download_format"])
     tool = resolve_downloader()
-    cmd = [str(tool), "--no-warnings", "-f", fmt,
-           "-o", str(cache_dir / f"{sid}.%(ext)s")]
     node = node_binary()
+    base = [str(tool), "--no-warnings", "-f", fmt]
     if node is not None:
-        cmd += ["--js-runtimes", f"node:{node}"]
-    cmd.append(str(url))
+        base += ["--js-runtimes", f"node:{node}"]
 
-    result = subprocess.run(cmd, capture_output=True, encoding="utf-8",
-                            errors="replace")
-    downloaded = sorted(cache_dir.glob(f"{sid}.*"))
-    downloaded = [p for p in downloaded if p.suffix not in (".part", ".ytdl")]
+    def fetch(target, section):
+        cmd = base + ["-o", str(cache_dir / f"{target}.%(ext)s")]
+        if section is not None:
+            cmd += ["--download-sections", f"*{section[0]:g}-{section[1]:g}"]
+        cmd.append(str(url))
+        return subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                              errors="replace")
+
+    result = fetch(tag, request)
+    downloaded = _downloaded(cache_dir, tag)
+    fallback = False
+    if (result.returncode != 0 or not downloaded) and request is not None:
+        # An older downloader, or an extractor that cannot cut a range, refuses
+        # the flag outright. The whole file still works; it just costs the
+        # download, so fall back to it and report the file's real start time.
+        fallback = True
+        request = None
+        tag = sid
+        result = fetch(tag, None)
+        downloaded = _downloaded(cache_dir, tag)
     if result.returncode != 0 or not downloaded:
         detail = (result.stderr or result.stdout).strip().splitlines()
         tail = detail[-1] if detail else "no output"
         raise RuntimeError(f"downloader failed: {tail}")
-    return downloaded[0], sid
+    return Download(downloaded[0], sid,
+                    request[0] if request is not None else 0.0, fallback)
+
+
+def _downloaded(cache_dir, tag):
+    """Finished downloads for ``tag``, ignoring partial and state files."""
+    found = sorted(cache_dir.glob(f"{tag}.*"))
+    return [p for p in found if p.suffix not in (".part", ".ytdl")]
 
 
 def wav_seconds(path):
@@ -1379,8 +1448,10 @@ def build_sample(url, start, end, card=None, cache_dir=None,
                     "cannot deliver the sample — " + "; ".join(error.reasons)
                 ) from None
 
-    media, sid = ensure_source(url, cache, source=source,
-                               download_format=download_format)
+    got = ensure_source(url, cache, source=source,
+                        download_format=download_format,
+                        span=(start_s, end_s))
+    media, sid = got.path, got.id
     label = sid or Path(media).stem
     rate_tag = "" if abs(speed - 1.0) < 1e-9 else f"_{speed:g}x"
     segment = cache / "segments" / f"{label}_{int(start_s)}-{int(end_s)}{rate_tag}.WAV"
@@ -1388,7 +1459,10 @@ def build_sample(url, start, end, card=None, cache_dir=None,
     # the speed only decides how long the deck's copy of it lasts.
     cut = segment.with_name(segment.stem + ".cut.WAV")
     try:
-        extract_segment(media, cut, start_s, duration,
+        # A ranged download starts its clock at the section's first second, so
+        # the seek is measured from there; a whole file reports 0 and this is
+        # the untouched start_s.
+        extract_segment(media, cut, start_s - got.offset, duration,
                         loudnorm=loudnorm, loudnorm_i=loudnorm_i, cfg=cfg)
         retime_segment(cut, segment, speed, method=speed_method)
         apply_final_filters(segment, cfg)
@@ -1399,6 +1473,10 @@ def build_sample(url, start, end, card=None, cache_dir=None,
     # taken from the very bytes that ship. A block policy raises here, before
     # anything is placed on the tape.
     warning = _apply_beat_slice(segment, cfg)
+    if got.fallback:
+        # The slow path the range exists to avoid, and nothing else would say
+        # so: the user sees a job that simply takes minutes.
+        warning = "; ".join(filter(None, [WHOLE_FILE_WARNING, warning]))
 
     result = SampleResult(
         source=str(url), source_id=sid, start=start_s, end=end_s,

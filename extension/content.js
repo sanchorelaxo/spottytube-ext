@@ -1326,10 +1326,12 @@
       if (job.status === "done" && job.result) {
         const r = job.result;
         const at = r.speed && r.speed !== 1 ? ` @ ${Number(r.speed).toFixed(2)}x` : "";
-        // A beat-slice that found no BPM still ships, so say so under the
-        // success line rather than swallowing it. A ``block`` policy never
-        // reaches here: the tool exits nonzero and the error branch below
-        // already shows its stderr tail.
+        // A warning is worth knowing without being a failure: a beat-slice
+        // that found no BPM still ships, and so does a job that had to fetch
+        // the whole file because the downloader would not cut a range. Say it
+        // under the success line rather than swallowing it. A ``block`` policy
+        // never reaches here: the tool exits nonzero and the error branch
+        // below already shows its stderr tail.
         const warn = r.warning ? `\n${r.warning}` : "";
         // Show where the sample lives ON THE UNIT — its tape directory and
         // slot — not the generated segment file on this machine.
