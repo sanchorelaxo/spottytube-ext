@@ -52,6 +52,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -1317,33 +1318,92 @@ def _plausible(transport, card_root):
     return False
 
 
+def _device_lock_path():
+    """The lock file serialising device access; env override for tests."""
+    override = os.environ.get("SPOTTYTUBE_WRITE_LOCK")
+    if override:
+        return Path(override)
+    return st_settings.config_path().parent / "device.lock"
+
+
+def _lock_handle(handle):
+    """Take an exclusive lock on ``handle``, blocking until it is free."""
+    if os.name == "nt":
+        import msvcrt
+        while True:
+            try:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                time.sleep(0.05)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+
+
+def _unlock_handle(handle):
+    if os.name == "nt":
+        import msvcrt
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def device_lock():
+    """Serialise every touch of the one physical device, across processes.
+
+    Several jobs may run at once (the bridge's ``max_threads``), and their
+    downloads and cuts may overlap. The USB port and the SD card cannot: two
+    writers on the same tape interleave the chain, and two openers fight over
+    one serial port. The lock is a file, so it holds between the bridge's tool
+    subprocesses and a hand-run CLI alike; the kernel drops it if the process
+    dies, and the bridge's job timeout kills a stuck one.
+    """
+    path = _device_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as handle:
+        _lock_handle(handle)
+        try:
+            yield
+        finally:
+            _unlock_handle(handle)
+
+
 def deliver(transport, card_root, tape, data, archive_dir, mode="bump", attempts=2):
     """Open a transport and put ``data`` on ``tape``, opening it late.
 
     The unit leaves transfer mode on its own after a few seconds of silence, so
     the transport is opened here, immediately before the write, and never held
-    across a download and an ffmpeg pass. A drop before anything reached the
-    tape is retried once: the tape is still untouched, so starting over is
-    safe. A drop after a write is not retried — the bump is not idempotent.
+    across a download and an ffmpeg pass. The open, the write and the close all
+    sit inside :func:`device_lock`, so concurrent jobs wait their turn instead
+    of interleaving slots on one tape. A drop before anything reached the tape
+    is retried once: the tape is still untouched, so starting over is safe. A
+    drop after a write is not retried — the bump is not idempotent.
     """
     last = None
     for attempt in range(attempts):
+        chosen = None
         try:
-            chosen = sk_install.open_transport(
-                transport or "auto", card_root=card_root, archive_dir=archive_dir)
+            with device_lock():
+                chosen = sk_install.open_transport(
+                    transport or "auto", card_root=card_root, archive_dir=archive_dir)
+                try:
+                    return sk_install.install_sample(
+                        chosen, tape, data, archive_dir=archive_dir, mode=mode)
+                finally:
+                    chosen.close()
         except sk_install.NoTransport as error:
             raise TransportMissing(
                 "cannot deliver the sample — " + "; ".join(error.reasons)) from None
-        try:
-            return sk_install.install_sample(
-                chosen, tape, data, archive_dir=archive_dir, mode=mode)
         except sk_install.sk_usb.TransferDropped as error:
             last = error
             if getattr(chosen, "wrote", False) or attempt + 1 >= attempts:
                 raise
             time.sleep(0.5)
-        finally:
-            chosen.close()
     raise last
 
 
@@ -1472,9 +1532,10 @@ def build_sample(url, start, end, card=None, cache_dir=None,
         # unit into transfer mode, and it does not stay there while we work.
         if not _plausible(transport, card_root):
             try:
-                sk_install.open_transport(
-                    transport or "auto", card_root=card_root, archive_dir=archive
-                ).close()
+                with device_lock():
+                    sk_install.open_transport(
+                        transport or "auto", card_root=card_root, archive_dir=archive
+                    ).close()
             except sk_install.NoTransport as error:
                 raise TransportMissing(
                     "cannot deliver the sample — " + "; ".join(error.reasons)
