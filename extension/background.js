@@ -66,16 +66,30 @@ const handlers = {
   settingsSave: (msg) => call("/settings", { method: "POST", body: JSON.stringify(msg.payload) }),
   restart: () => call("/restart", { method: "POST" }),
   sample: (msg) => call("/sample", { method: "POST", body: JSON.stringify(msg.payload) }),
-  job: (msg) => call(`/jobs/${encodeURIComponent(msg.job_id)}`)
+  job: (msg) => call(`/jobs/${encodeURIComponent(msg.job_id)}`),
+  videoAppeared: reinject
 };
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+// The content script runs once, at document_idle. A page that builds its player
+// later says so, and these files are injected again into that tab. The files are
+// idempotent: content.js returns at once if it already mounted.
+async function reinject(_msg, sender) {
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (tabId === undefined) return { ok: false, error: "no tab to inject into" };
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ["selection.js", "speed.js", "content.js"]
+  });
+  return { ok: true };
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const handler = handlers[msg && msg.type];
   if (!handler) {
     sendResponse({ ok: false, error: `unknown message ${msg && msg.type}` });
     return false;
   }
-  handler(msg)
+  handler(msg, sender)
     .then(sendResponse)
     .catch((error) => sendResponse({ ok: false, error: String(error) }));
   return true; // async response

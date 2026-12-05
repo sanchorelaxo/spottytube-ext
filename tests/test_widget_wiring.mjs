@@ -24,6 +24,88 @@ function extract(name) {
   return src[0];
 }
 
+test("video detection reaches into open shadow roots", () => {
+  // nfb.ca keeps its <video> in a shadow root; a bare document.querySelector
+  // finds nothing there and the page gets no panel.
+  assert.match(content, /function deepQuery\(selector\) \{/);
+  assert.match(content, /if \(el\.shadowRoot\) roots\.push\(el\.shadowRoot\)/);
+  const find = extract("findVideo");
+  assert.match(find, /deepQuery\("video\.vjs-tech"\)/);
+  assert.match(find, /deepQuery\("video\.html5-main-video"\)/);
+  assert.match(find, /deepQuery\("video"\)/);
+  // The walk is cached on the function while the element stays connected: the
+  // panel asks for the player on every poll, and a page can carry hundreds of
+  // shadow roots.
+  assert.match(find, /if \(findVideo\.el && findVideo\.el\.isConnected\) return findVideo\.el;/);
+  // Nothing else may reach for a player on its own, or the two answers drift.
+  assert.doesNotMatch(content, /document\.querySelector(?:All)?\("video/);
+});
+
+test("a page with no player yet is watched for, not given up on", () => {
+  // The gate must return before building anything, but it must also leave a
+  // watcher: nfb.ca and x.com create their player after document_idle, and the
+  // manifest injects this file once.
+  const gate = content.slice(content.indexOf("if (!findVideo() && !isYouTube())"),
+                             content.indexOf("window.__spottytubeLoaded = true;"));
+  assert.match(gate, /waitForVideo\(\);\s*\n\s*return;/);
+  const wait = extract("waitForVideo");
+  // Nothing may be created while waiting: no element, no host. A listener and
+  // an observer are the whole footprint.
+  assert.doesNotMatch(wait, /createElement|appendChild|attachShadow/);
+  assert.match(wait, /new MutationObserver/);
+  assert.match(wait, /observer\.observe\(document\.documentElement, \{ childList: true, subtree: true \}\)/);
+  // findVideo still decides, and the observer stops once a player exists.
+  assert.match(wait, /if \(!findVideo\(\)\) return;/);
+  assert.match(wait, /observer\.disconnect\(\)/);
+  // One watcher per page, so a reinjection cannot stack observers.
+  assert.match(wait, /if \(window\.__spottytubeWaiting\) return;/);
+});
+
+test("the watcher asks the background to inject the widget again", () => {
+  const wait = extract("waitForVideo");
+  assert.match(wait, /chrome\.runtime\.sendMessage\(\{ type: "videoAppeared" \}/);
+  const bg = readFileSync(join(ext, "background.js"), "utf8");
+  assert.match(bg, /videoAppeared: reinject/);
+  const reinject = bg.match(/async function reinject\([^)]*\) \{[\s\S]*?\n\}/);
+  assert.ok(reinject, "could not extract reinject() from background.js");
+  assert.match(reinject[0], /sender\.tab\.id/);
+  assert.match(reinject[0], /chrome\.scripting\.executeScript\(\{[\s\S]*files: \["selection\.js", "speed\.js", "content\.js"\]/);
+  // executeScript needs the permission, or the reinjection fails silently.
+  assert.ok((manifest.permissions || []).includes("scripting"));
+});
+
+test("a reinjected widget does not mount twice", () => {
+  // The same files are injected again, so the guard has to be the first thing
+  // content.js does.
+  const head = content.slice(0, content.indexOf("if (!findVideo()"));
+  assert.match(head, /if \(window\.__spottytubeLoaded\) return;/);
+});
+
+test("the panel is mounted inside the layer that holds the player", () => {
+  // A <dialog open> is in the top layer: a panel attached to <html> cannot paint
+  // over it at any z-index, which is exactly what happened on nfb.ca. The host
+  // follows the video instead.
+  const src = extract("hostParent");
+  assert.match(src, /node\.matches\("dialog\[open\], :popover-open"\)/);
+  assert.match(src, /node\.getRootNode\(\)\.host/);
+  assert.match(content, /hostParent\(\)\.appendChild\(host\)/);
+  assert.doesNotMatch(content, /document\.documentElement\.appendChild\(host\)/);
+
+  const run = (chain, documentElement) => new Function("document", "findVideo",
+    src + "\nreturn hostParent;")(documentElement ? { documentElement } : {}, () => chain[0])();
+  // video -> nfb-video -> dialog[open] -> body -> html
+  const dialog = { nodeType: 1, matches: (s) => s === "dialog[open], :popover-open",
+                   parentNode: null, getRootNode: () => ({}) };
+  const shadowRoot = { host: dialog };
+  const video = { nodeType: 1, matches: () => false, parentNode: null,
+                  getRootNode: () => shadowRoot };
+  assert.equal(run([video], { id: "html" }), dialog);
+  // Nothing in the top layer: the document, as before.
+  const plain = { nodeType: 1, matches: () => false, parentNode: null, getRootNode: () => ({}) };
+  const html = { id: "html" };
+  assert.equal(run([plain], html), html, "no layer in play: attach to the document as before");
+});
+
 test("speed.js is loaded before content.js uses it", () => {
   assert.ok(scripts.includes("speed.js"));
   assert.ok(scripts.indexOf("speed.js") < scripts.indexOf("content.js"));
@@ -667,7 +749,7 @@ test("a hidden panel stops asking the bridge until it is shown again", () => {
   assert.match(fn, /if \(ui\.shown\) refreshStatus\(\)/);
   assert.match(content, /else if \(ui\.shown\) refreshStatus\(\)/);
   // A switch left off must not flash the panel on load.
-  assert.match(content, /host\.style\.display = "none";[^\n]*\r?\n\s*document\.documentElement\.appendChild\(host\)/);
+  assert.match(content, /host\.style\.display = "none";[^\n]*\r?\n\s*hostParent\(\)\.appendChild\(host\)/);
 });
 
 test("stop posts /stop and the popup says how to start the bridge again", () => {
@@ -943,10 +1025,16 @@ test("the card list follows every status check and hides for USB", () => {
 // fails here instead of passing against a re-implementation.
 
 function loadPageFacts({ hostname = "example.com", href = "https://example.com/a",
-                          search = "", pathname = "/a", found = {} } = {}) {
-  const document = { querySelector: (sel) => (sel in found ? found[sel] : null) };
+                          search = "", pathname = "/a", found = {}, roots = [] } = {}) {
+  // deepQuery checks the document, then every open shadow root it can reach.
+  // The stub exposes just that shape: querySelector for the selectors under
+  // test, querySelectorAll("*") for the elements carrying a shadow root.
+  const document = {
+    querySelector: (sel) => (sel in found ? found[sel] : null),
+    querySelectorAll: (sel) => (sel === "*" ? roots.map((root) => ({ shadowRoot: root })) : []),
+  };
   const location = { hostname, href, search, pathname };
-  const names = ["isYouTube", "videoId", "findVideo", "isVideoJs",
+  const names = ["isYouTube", "videoId", "deepQuery", "findVideo", "isVideoJs",
                  "sourceUrl", "sourceLabel", "sourceKind"];
   const src = names.map((name) => extract(name)).join("\n");
   return new Function(
@@ -970,19 +1058,50 @@ test("findVideo returns null when no video element exists", () => {
   assert.equal(loadPageFacts({}).findVideo(), null);
 });
 
+test("findVideo finds a player that lives in a shadow root", () => {
+  // The nfb.ca case: document.querySelector sees nothing, one open shadow root
+  // holds the <video>. Without the walk this page gets no panel.
+  const video = { id: "shadow-video", currentTime: 3 };
+  const root = { querySelector: (sel) => (sel === "video" ? video : null),
+                 querySelectorAll: () => [] };
+  const page = loadPageFacts({ hostname: "www.nfb.ca",
+    href: "https://www.nfb.ca/film/x/", roots: [root] });
+  assert.equal(page.findVideo().id, "shadow-video");
+  // And the panel's other page facts follow it, rather than reporting no video.
+  assert.equal(page.sourceLabel(), "www.nfb.ca");
+});
+
+test("findVideo keeps the element it resolved while it stays connected", () => {
+  // A shadow-root walk per poll would be wasteful, so the answer is cached; a
+  // player that gets replaced must not stay cached.
+  const first = { id: "first", isConnected: true };
+  const second = { id: "second", isConnected: true };
+  let calls = 0;
+  const document = {
+    querySelector: (sel) => (sel === "video" ? (calls++ === 0 ? first : second) : null),
+    querySelectorAll: () => [],
+  };
+  const findVideo = new Function("document", extract("deepQuery") + "\n" + extract("findVideo") + "\nreturn findVideo;")(document);
+  assert.equal(findVideo().id, "first");
+  assert.equal(findVideo().id, "first");   // cached, querySelector not asked again
+  first.isConnected = false;               // player replaced by the page
+  assert.equal(findVideo().id, "second");
+});
+
 test("position reads the element findVideo resolved", () => {
   const vjs = { id: "vjs", currentTime: 42.5 };
   const any = { id: "any", currentTime: 7 };
   const position = new Function(
     "document", "location",
-    extract("findVideo") + "\n" + extract("position") + "\nreturn position;"
-  )({ querySelector: (sel) => (sel in { "video.vjs-tech": vjs, video: any } ? { "video.vjs-tech": vjs, video: any }[sel] : null) },
+    extract("deepQuery") + "\n" + extract("findVideo") + "\n" + extract("position") + "\nreturn position;"
+  )({ querySelector: (sel) => (sel in { "video.vjs-tech": vjs, video: any } ? { "video.vjs-tech": vjs, video: any }[sel] : null),
+      querySelectorAll: () => [] },
     { hostname: "example.com", href: "https://example.com/a", search: "", pathname: "/a" });
   assert.equal(position(), 42.5);
   const none = new Function(
     "document", "location",
-    extract("findVideo") + "\n" + extract("position") + "\nreturn position;"
-  )({ querySelector: () => null }, { hostname: "example.com" });
+    extract("deepQuery") + "\n" + extract("findVideo") + "\n" + extract("position") + "\nreturn position;"
+  )({ querySelector: () => null, querySelectorAll: () => [] }, { hostname: "example.com" });
   assert.equal(none(), null);
 });
 
@@ -1055,7 +1174,7 @@ test("the manifest injects the widget on all URLs", () => {
 });
 
 test("content.js gates mounting on findVideo before attaching the shadow host", () => {
-  const gate = content.indexOf("if (!findVideo() && !isYouTube()) return;");
+  const gate = content.indexOf("if (!findVideo() && !isYouTube()) {");
   assert.ok(gate > -1, "the mount gate must exist");
   assert.ok(gate < content.indexOf("host.attachShadow"),
     "the gate must run before the shadow host is attached");
@@ -1068,15 +1187,21 @@ test("content.js gates mounting on findVideo before attaching the shadow host", 
   const end = content.indexOf("const pair = window.SpottySelection.createPair();");
   assert.ok(start > -1 && end > start, "the mount preamble must exist");
   const body = content.slice(start, end);
-  const run = (found, youtube) => new Function(
-    "window", "findVideo", "isYouTube", body + "\nreturn \"mounted\";"
-  )({}, () => found, () => youtube);
+  const run = (found, youtube) => {
+    let waits = 0;
+    const out = new Function("window", "findVideo", "isYouTube", "waitForVideo",
+      body + "\nreturn \"mounted\";")({}, () => found, () => youtube, () => { waits += 1; });
+    return { out, waits };
+  };
 
-  assert.equal(run(null, false), undefined,
+  const none = run(null, false);
+  assert.equal(none.out, undefined,
     "a page with no playable video must leave no DOM footprint");
-  assert.equal(run(null, true), "mounted",
+  assert.equal(none.waits, 1,
+    "a page with no player YET must be watched for, not abandoned");
+  assert.equal(run(null, true).out, "mounted",
     "YouTube mounts even before its player element exists");
-  assert.equal(run({}, false), "mounted", "a page with a video mounts");
+  assert.equal(run({}, false).out, "mounted", "a page with a video mounts");
 });
 
 // --- per-player download-format choices --------------------------------------

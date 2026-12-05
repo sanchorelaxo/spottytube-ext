@@ -59,9 +59,12 @@ range. On success the last stdout line is `JOB_ID: <id>`.
   open http(s) tab for `#spottytube-host` (`hosts` above 1 means two panels are
   mounted, i.e. two copies of the extension), reads the panel's `.vid` label,
   and on the first tab that has a panel clicks the gear and prints every
-  settings row (`ROW:` lines with a select's option count). Reloads a tab when
-  `RELOAD` is 1 (default), because a tab opened before the extension was loaded
-  cannot have a panel. `URL=<page>` opens that page first and probes only it.
+  settings row (`ROW:` lines with a select's option count). Does not reload
+  anything unless `RELOAD=1` is set: a reload throws away whatever the page had
+  open, and some players (nfb.ca plays the film in a modal) have to be reopened
+  by hand afterwards. `RELOAD=1` is for a tab that predates the extension and
+  must be injected from scratch. `URL=<page>` opens that page first and probes
+  only it.
   Exit 0 = a panel was found, 3 = none, 4 = no debug port / no SpottyTube
   service worker. Do not use `chrome.permissions.contains` here to explain a
   missing panel: Brave reports false for a site that visibly has one.

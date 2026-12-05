@@ -20,9 +20,11 @@
 //
 // Environment knobs:
 //   DEBUG   CDP endpoint          (default http://127.0.0.1:9222)
-//   RELOAD  1 reloads each tab    (default 1; the content script only injects
-//                                  on load, so a tab that was open before the
-//                                  extension was (re)loaded cannot have a panel)
+//   RELOAD  1 reloads each tab    (default 0: a reload throws away whatever the
+//                                  page had open, and some players live in a
+//                                  modal you have to reopen by hand. Use 1 only
+//                                  when a tab predates the extension and must be
+//                                  injected from scratch)
 //   GEAR    1 opens the settings  (default 1; reports every select row and its
 //                                  option count, so the per-player Download
 //                                  format list is visible without guessing)
@@ -41,7 +43,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { targets, rpc, evalIn, detectBrowser } from "./cdp.mjs";
 
 const DEBUG = process.env.DEBUG || "http://127.0.0.1:9222";
-const RELOAD = process.env.RELOAD !== "0";
+const RELOAD = process.env.RELOAD === "1";   // opt-in: a reload closes players opened by hand
 const GEAR = process.env.GEAR !== "0";
 const OPEN = process.env.URL || null;
 
@@ -148,8 +150,10 @@ async function main() {
     }
   }
   if (!copies.length) {
-    console.log("NO_SERVICE_WORKER: is the SpottyTube extension loaded in this browser?");
-    process.exit(4);
+    // MV3 service workers sleep after ~30s idle, and a sleeping worker is not in
+    // /json/list. That is normal, not a broken install: probe the pages anyway
+    // and let the panel count answer the question.
+    console.log("SW_ASLEEP: no SpottyTube service worker awake; probing pages only");
   }
   if (copies.length > 1) {
     // Two unpacked folders = two ids = two content scripts = two panels stacked
@@ -201,7 +205,7 @@ async function main() {
   }
 
   for (const c of copies) c.h.close();
-  process.exit(anyPanel ? 0 : 3);
+  process.exit(anyPanel ? 0 : (copies.length ? 3 : 4));
 }
 
 main().catch((e) => {

@@ -1,4 +1,6 @@
-// SpottyTube widget. Injected only on YouTube video pages by the manifest.
+// SpottyTube widget. Injected on every page by the manifest, and it mounts only
+// where a playable video exists (findVideo() is the one answer to that, and it
+// looks inside open shadow roots too).
 //
 // The URL is taken from the page; the two time indexes are taken from the
 // player's current position. One button drives both: click = in-point,
@@ -10,8 +12,14 @@
   // The manifest injects on every URL, so most pages have nothing to play. A
   // page without a playable video must leave no DOM footprint at all: return
   // before the pair is built or the shadow host is attached. YouTube is exempt
-  // because its player element can appear after the document settles.
-  if (!findVideo() && !isYouTube()) return;
+  // because its player element can appear after the document settles. Any other
+  // page whose player also arrives late (nfb.ca builds it in a shadow root,
+  // x.com inserts it when the post renders) is watched for instead, and the
+  // background injects this file again once one shows up.
+  if (!findVideo() && !isYouTube()) {
+    waitForVideo();
+    return;
+  }
   window.__spottytubeLoaded = true;
 
   const pair = window.SpottySelection.createPair();
@@ -57,18 +65,89 @@
     return shorts ? shorts[1] : null;
   }
 
+  // Shadow roots hide players from document.querySelector: nfb.ca keeps its
+  // <video> in one, 275 roots deep in the widget stack. Walk the open roots,
+  // nearest first, and stop at the first hit. Closed roots stay invisible to
+  // any script, so a page using one cannot be helped from here.
+  function deepQuery(selector) {
+    const roots = [document];
+    for (let i = 0; i < roots.length; i++) {
+      const hit = roots[i].querySelector(selector);
+      if (hit) return hit;
+      roots[i].querySelectorAll("*").forEach((el) => {
+        if (el.shadowRoot) roots.push(el.shadowRoot);
+      });
+    }
+    return null;
+  }
+
   // The first element that can actually play. A video.js player marks its tech
   // element, YouTube has its own, and everything else is a plain <video>. This
   // is the single source of truth for both "is there a video" and "where is
-  // playback".
+  // playback", so everything goes through deepQuery and nothing repeats it.
+  // The hit is kept on the function while it stays in the document: the walk is
+  // not free on a page with hundreds of shadow roots, and this runs on every
+  // poll. Kept self-contained (no outer binding) so a test can run it alone.
   function findVideo() {
-    return document.querySelector("video.vjs-tech")
-      || document.querySelector("video.html5-main-video")
-      || document.querySelector("video");
+    if (findVideo.el && findVideo.el.isConnected) return findVideo.el;
+    findVideo.el = deepQuery("video.vjs-tech")
+      || deepQuery("video.html5-main-video")
+      || deepQuery("video");
+    return findVideo.el;
+  }
+
+  // A <dialog open> or an open popover lives in the browser's top layer, and
+  // nothing outside that layer can paint above it, whatever its z-index: nfb.ca
+  // plays the film in a dialog inside a shadow root, and the panel stayed
+  // invisible there while it was attached to the document. So the host follows
+  // the video into the same layer. With no layer in play, the document.
+  function hostParent() {
+    let node = findVideo();
+    let top = null;
+    while (node) {
+      if (node.nodeType === 1 && node.matches("dialog[open], :popover-open")) top = node;
+      const parent = node.parentNode;
+      node = parent || (node.getRootNode ? node.getRootNode().host : null);
+    }
+    return top || document.documentElement;
   }
 
   function isVideoJs() {
-    return !!(document.querySelector(".video-js") || document.querySelector("video.vjs-tech"));
+    return !!(deepQuery(".video-js") || deepQuery("video.vjs-tech"));
+  }
+
+  // No player yet. Watch for one without building anything, then ask the
+  // background to inject these files again: a content script cannot start
+  // itself, and the manifest only injects once. Building no DOM here is the
+  // whole point, so this adds a listener and an observer and nothing else.
+  // A mutation is only a hint: findVideo() still decides whether a video is
+  // there, so a page that never plays anything stays untouched.
+  function waitForVideo() {
+    if (window.__spottytubeWaiting) return;    // one watcher per page
+    window.__spottytubeWaiting = true;
+    let timer = 0;
+    let observer = null;
+    const check = () => {
+      if (!findVideo()) return;
+      if (observer) observer.disconnect();
+      document.removeEventListener("play", check, true);
+      window.__spottytubeWaiting = false;
+      try {
+        // The callback swallows lastError: the extension may have been
+        // unloaded, and that is not the page's problem.
+        chrome.runtime.sendMessage({ type: "videoAppeared" }, () => void chrome.runtime.lastError);
+      } catch (_) { /* no runtime: nothing to ask */ }
+    };
+    // A render inserts a whole subtree, so the check is coalesced rather than
+    // walking the page once per mutation record.
+    observer = new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(check, 250);
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    // A player restored from the bfcache or started by the user announces
+    // itself this way and needs no mutation first.
+    document.addEventListener("play", check, true);
   }
 
   // What the bridge should hand to the downloader. A video.js player exposes
@@ -378,7 +457,7 @@
   `;
 
   host.style.display = "none";   // until the popup's switch is read
-  document.documentElement.appendChild(host);
+  hostParent().appendChild(host);
 
   const el = {
     panel: root.querySelector(".panel"),
