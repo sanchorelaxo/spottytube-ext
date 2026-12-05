@@ -66,15 +66,35 @@ SCHEMA = [
         "key": "download_format", "section": "audio", "scope": "tool",
         "label": "Download format", "control": "select",
         "choices": [
+            _choice("bestaudio/best",
+                    "bestaudio, fall back to the whole file (works on muxed-only players)"),
             _choice("bestaudio", "bestaudio (downloader picks)"),
             _choice("bestaudio[ext=m4a]/bestaudio", "prefer m4a / AAC"),
             _choice("bestaudio[ext=webm]/bestaudio", "prefer webm / Opus"),
         ],
-        "default": "bestaudio",
+        # The fallback selector is the default because it is the only value that
+        # resolves on every page: plain bestaudio errors on a muxed-only source
+        # (probed with yt-dlp -F against a direct media URL).
+        "default": "bestaudio/best",
+        # Which selectors to OFFER per player, keyed by the widget's sourceKind.
+        # A muxed-only player (a video.js tech element is a direct media file)
+        # has no audio-only stream, so it gets the fallback selector alone.
+        "choices_by_player": {
+            "youtube": ["bestaudio/best", "bestaudio",
+                        "bestaudio[ext=m4a]/bestaudio", "bestaudio[ext=webm]/bestaudio"],
+            "vimeo": ["bestaudio/best", "bestaudio",
+                      "bestaudio[ext=m4a]/bestaudio", "bestaudio[ext=webm]/bestaudio"],
+            "videojs": ["bestaudio/best"],
+            "generic": ["bestaudio/best", "bestaudio",
+                        "bestaudio[ext=m4a]/bestaudio", "bestaudio[ext=webm]/bestaudio"],
+        },
         "help": "yt-dlp format selector used when downloading the source. "
                 "m4a/AAC is usually the highest-quality audio a video page "
                 "offers; webm/Opus is the common alternative. Plain bestaudio "
-                "lets the downloader pick. Applies to the next download.",
+                "lets the downloader pick, and errors on a page that only "
+                "serves one combined file, so players that hand over a direct "
+                "media file are offered 'bestaudio, fall back to the whole "
+                "file' alone. Applies to the next download.",
     },
     {
         "key": "loudnorm", "section": "audio", "scope": "tool",

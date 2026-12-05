@@ -595,12 +595,31 @@ def require_card(card=None, search_roots=None):
 
 # --- media ---------------------------------------------------------------
 
+def _with_fallback(fmt):
+    """Append the whole-file fallback unless the selector already has one.
+
+    A selector that names only audio-only streams is refused by yt-dlp on a
+    page serving one combined file ("Requested format is not available"), which
+    is what a player handing over a direct media URL looks like. Making the
+    whole file the last resort keeps the preference in charge wherever an
+    audio-only stream exists and lets the muxed case through instead of
+    failing the sample.
+    """
+    fmt = str(fmt or "").strip()
+    if not fmt:
+        return "best"
+    alternatives = [part.strip() for part in fmt.split("/")]
+    if any(part in ("best", "worst", "b", "w") for part in alternatives):
+        return fmt
+    return f"{fmt}/best"
+
+
 def ensure_source(url, cache_dir, source=None, download_format=None):
     """Return ``(local_path, id)``; downloads once and reuses the cache.
 
     ``download_format`` is the yt-dlp ``-f`` selector; it defaults to the
-    ``download_format`` setting (schema default ``bestaudio``), read per call
-    so a settings save applies to the next download without a restart.
+    ``download_format`` setting, read per call so a settings save applies to the
+    next download without a restart.
     """
     path = Path(str(url))
     if path.exists():
@@ -618,7 +637,8 @@ def ensure_source(url, cache_dir, source=None, download_format=None):
     if cached:
         return cached[0], sid
 
-    fmt = download_format or st_settings.load().get("download_format") or "bestaudio"
+    fmt = _with_fallback(download_format or st_settings.load().get("download_format")
+                         or st_settings.defaults()["download_format"])
     tool = resolve_downloader()
     cmd = [str(tool), "--no-warnings", "-f", fmt,
            "-o", str(cache_dir / f"{sid}.%(ext)s")]
@@ -1507,7 +1527,8 @@ def main(argv=None):
                              f"({MIN_SPEED:g}-{MAX_SPEED:g}; default 1.0)")
     parser.add_argument("--download-format", default=None,
                         help="yt-dlp -f selector for the source download "
-                             "(default from settings: bestaudio)")
+                             f"(default from settings: "
+                             f"{st_settings.defaults()['download_format']})")
     parser.add_argument("--speed-method", choices=list(SPEED_METHODS), default=None,
                         help="how a speed change is baked in: atempo keeps "
                              "pitch, varispeed shifts pitch with speed "

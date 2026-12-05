@@ -84,7 +84,7 @@ class TestSchema(TempSettingsCase):
 
     def test_defaults_match_current_behaviour(self):
         cfg = st.defaults()
-        self.assertEqual(cfg["download_format"], "bestaudio")
+        self.assertEqual(cfg["download_format"], "bestaudio/best")
         self.assertFalse(cfg["loudnorm"])
         self.assertEqual(cfg["speed_method"], "atempo")
         self.assertEqual(cfg["default_mode"], "append")
@@ -144,7 +144,7 @@ class TestLoad(TempSettingsCase):
             encoding="utf-8")
         cfg = st.load()
         self.assertEqual(cfg["mid_ch_a"], 1)
-        self.assertEqual(cfg["download_format"], "bestaudio")
+        self.assertEqual(cfg["download_format"], "bestaudio/best")
         self.assertEqual(cfg["danger_seconds"], 7)
 
     def test_unknown_stored_key_ignored(self):
@@ -553,6 +553,83 @@ class TestReadmeSettingsSection(unittest.TestCase):
                 with self.subTest(key=key):
                     self.assertEqual(shown, wanted[key],
                                      f"README shows '{shown}' for {key}")
+
+
+class TestPerPlayerFormats(unittest.TestCase):
+    """The Download-format subset each player is offered.
+
+    Probed with yt-dlp 2026.10.26 on 2026-12-05. A direct media URL (what a
+    video.js player hands to the downloader) lists ONE muxed format and plain
+    bestaudio fails with "Requested format is not available", while
+    bestaudio/best downloads the file. A YouTube watch page lists audio-only
+    streams, and bestaudio/best resolves there to the same format plain
+    bestaudio picks. So the map is the probe's output: muxed-only players get
+    the fallback selector, extractor-backed players get the full list.
+    """
+
+    KINDS = {"youtube", "vimeo", "videojs", "generic"}
+
+    def field(self):
+        return next(f for f in st.SCHEMA if f["key"] == "download_format")
+
+    def test_the_map_covers_every_kind_the_widget_can_report(self):
+        self.assertEqual(set(self.field()["choices_by_player"]), self.KINDS)
+
+    def test_every_listed_selector_is_a_real_choice(self):
+        choices = {c["value"] for c in self.field()["choices"]}
+        for kind, values in self.field()["choices_by_player"].items():
+            for value in values:
+                with self.subTest(kind=kind, value=value):
+                    self.assertIn(value, choices)
+
+    def test_a_muxed_only_player_is_offered_the_fallback_selector(self):
+        self.assertEqual(self.field()["choices_by_player"]["videojs"],
+                         ["bestaudio/best"])
+
+    def test_an_extractor_backed_player_keeps_the_audio_only_selectors(self):
+        got = self.field()["choices_by_player"]["youtube"]
+        for value in ("bestaudio", "bestaudio[ext=m4a]/bestaudio",
+                      "bestaudio[ext=webm]/bestaudio"):
+            with self.subTest(value=value):
+                self.assertIn(value, got)
+
+    def test_the_default_is_offered_on_every_player(self):
+        # Otherwise the panel's select renders the first option and Save
+        # rewrites a working choice into one that errors.
+        default = self.field()["default"]
+        for kind, values in self.field()["choices_by_player"].items():
+            with self.subTest(kind=kind):
+                self.assertIn(default, values)
+
+    def test_every_mapped_selector_is_accepted_by_coerce(self):
+        field = self.field()
+        for kind, values in field["choices_by_player"].items():
+            for value in values:
+                with self.subTest(kind=kind, value=value):
+                    self.assertEqual(st._coerce(field, value), (value, None))
+
+    def test_schema_json_carries_the_map_to_the_widget(self):
+        payload = {f["key"]: f for f in st.schema_json()}["download_format"]
+        self.assertEqual(payload["choices_by_player"], self.field()["choices_by_player"])
+
+
+class TestCliHelpMatchesSchema(unittest.TestCase):
+    """The sampling CLI must not hardcode a copy of the schema default.
+
+    ``--download-format``'s help and the download fallback both read the
+    schema, so changing SCHEMA's default cannot leave a stale literal behind
+    that tells the user the wrong selector.
+    """
+
+    def setUp(self):
+        self.src = (HERE.parent / "tools" / "sample_tool.py").read_text()
+
+    def test_the_help_reads_the_schema_default(self):
+        self.assertIn("st_settings.defaults()['download_format']", self.src)
+
+    def test_no_stale_bestaudio_literal_is_left(self):
+        self.assertNotIn('or "bestaudio"', self.src)
+        self.assertNotIn("default from settings: bestaudio)", self.src)
 
 
 if __name__ == "__main__":

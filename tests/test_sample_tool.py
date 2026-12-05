@@ -2179,5 +2179,80 @@ class TestRefreshWindowsPath(unittest.TestCase):
         self.assertEqual(len(added), len(set(added)))
 
 
+class TestDownloadSelector(unittest.TestCase):
+    """The ``-f`` selector the downloader is actually handed.
+
+    Probed with yt-dlp 2026.10.26: a selector naming only audio-only streams is
+    refused on a page that serves one combined file ("Requested format is not
+    available"), which is exactly what a video.js player hands over. So the
+    tool appends ``/best`` as a last resort: the user's preference still wins
+    wherever an audio-only stream exists, and only the muxed case falls through.
+
+    A fake ``yt-dlp`` first on PATH runs the real subprocess path; only the
+    binary's behaviour is scripted, so the argument list is the shipped one.
+    """
+
+    URL = "http://127.0.0.1:8798/media.mp4"
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="spotty-format-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.settings_file = self.root / "settings.json"
+        env = mock.patch.dict(os.environ,
+                              {"SPOTTYTUBE_SETTINGS": str(self.settings_file)})
+        env.start()
+        self.addCleanup(env.stop)
+        bindir = self.root / "fakebin"
+        bindir.mkdir()
+        self.log = bindir / "yt-dlp-argv.json"
+        fakebin.write(bindir, "yt-dlp", (
+            "import pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "log = pathlib.Path(__file__).with_name('yt-dlp-argv.json')\n"
+            "if '--version' in args:\n"
+            "    print('9999.01.01')\n"
+            "    sys.exit(0)\n"
+            "out = pathlib.Path(args[args.index('-o') + 1]"
+            ".replace('%(ext)s', 'mp4'))\n"
+            "out.write_bytes(b'RIFF0000WAVE')\n"
+            "log.write_text((log.read_text() if log.exists() else '')"
+            " + ' '.join(args) + '\\n')\n"
+        ))
+        path = mock.patch.dict(
+            os.environ,
+            {"PATH": bindir.as_posix() + os.pathsep + os.environ["PATH"]})
+        path.start()
+        self.addCleanup(path.stop)
+
+    def settings(self, fmt):
+        self.settings_file.write_text(json.dumps({"download_format": fmt}))
+
+    def selector(self):
+        args = self.log.read_text().split()
+        return args[args.index("-f") + 1]
+
+    def download(self, **kwargs):
+        return sample_tool.ensure_source(self.URL, self.root / "cache", **kwargs)
+
+    def test_an_audio_only_selector_falls_back_to_the_whole_file(self):
+        self.settings("bestaudio[ext=m4a]/bestaudio")
+        self.download()
+        self.assertEqual(self.selector(), "bestaudio[ext=m4a]/bestaudio/best")
+
+    def test_a_selector_that_already_falls_back_is_left_alone(self):
+        self.settings("bestaudio/best")
+        self.download()
+        self.assertEqual(self.selector(), "bestaudio/best")
+
+    def test_an_explicit_selector_gets_the_same_fallback(self):
+        self.settings("bestaudio")
+        self.download(download_format="bestaudio[ext=webm]/bestaudio")
+        self.assertEqual(self.selector(), "bestaudio[ext=webm]/bestaudio/best")
+
+    def test_the_shipped_default_is_used_when_nothing_is_saved(self):
+        self.download()
+        self.assertEqual(self.selector(), "bestaudio/best")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
