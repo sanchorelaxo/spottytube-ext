@@ -25,8 +25,9 @@ can hand a time range to the Spotykach.
 generic handling of whatever URL was given. ``transport`` (``auto``/``usb``/
 ``card``) and ``tape`` pass through the same way.
 
-Runs are serialised by one worker thread on purpose: downloads are heavy and two
-concurrent cuts would fight over the same cache and the same tape.
+Jobs run on a pool of worker threads, capped by the ``max_threads`` setting
+(``JobStore``), and further jobs queue behind them: downloads are heavy, and
+letting every tab run at once would fight over the same cache and the same tape.
 
 Security posture: binds to 127.0.0.1 only, accepts JSON POSTs only, and answers
 CORS preflights only for chrome-extension:// origins (Brave and Chrome both use
@@ -221,18 +222,51 @@ def extract_json(stdout):
 
 
 class JobStore:
-    """One worker thread, many jobs, results kept until the process exits."""
+    """A pool of worker threads, many jobs, results kept until the process exits.
 
-    def __init__(self, tool, python=None, timeout=JOB_TIMEOUT_SECONDS):
+    At most ``max_threads`` jobs run at once; further jobs wait in FIFO order on
+    the one shared queue, so a burst queues instead of failing.
+    """
+
+    def __init__(self, tool, python=None, timeout=JOB_TIMEOUT_SECONDS,
+                 max_threads=4, run=run_tool):
         self.tool = Path(tool)
         self.python = python or sys.executable
         self.timeout = timeout
+        self.max_threads = max(1, int(max_threads))
+        self._run = run
         self._jobs = {}
         self._lock = threading.Lock()
         self._queue = queue.Queue()
-        worker = threading.Thread(target=self._run_forever, daemon=True,
-                                  name="spottytube-worker")
-        worker.start()
+        self._spawned = 0
+        self._spawn(self.max_threads)
+
+    def _spawn(self, count):
+        """Start ``count`` daemon workers, all consuming the shared queue."""
+        for _ in range(count):
+            self._spawned += 1
+            worker = threading.Thread(
+                target=self._run_forever, daemon=True,
+                name=f"spottytube-worker-{self._spawned}")
+            worker.start()
+
+    def resize(self, new_count):
+        """Grow or shrink the pool to ``new_count`` workers (at least one).
+
+        Growth spawns workers; shrink puts one ``None`` sentinel per surplus
+        worker on the queue, so they retire after any jobs already queued ahead
+        of them. Resizing to the current size is a no-op.
+        """
+        new_count = max(1, int(new_count))
+        current = self.max_threads
+        if new_count == current:
+            return
+        self.max_threads = new_count
+        if new_count > current:
+            self._spawn(new_count - current)
+        else:
+            for _ in range(current - new_count):
+                self._queue.put(None)
 
     def submit(self, argv, meta):
         job_id = secrets.token_hex(4)
@@ -270,10 +304,13 @@ class JobStore:
 
     def _run_forever(self):
         while True:
-            job_id, argv = self._queue.get()
+            item = self._queue.get()
+            if item is None:
+                return  # resize() sentinel: this worker retires
+            job_id, argv = item
             self._update(job_id, status="running", started=time.time())
             try:
-                proc = run_tool(argv, timeout=self.timeout)
+                proc = self._run(argv, timeout=self.timeout)
                 stdout, stderr, code = proc.stdout, proc.stderr, proc.returncode
             except subprocess.TimeoutExpired:
                 stdout, stderr, code = "", (
@@ -759,10 +796,12 @@ def apply_runtime_settings(bridge, cfg):
 
     ``tool_path`` swaps the script the job store shells out to on the *next*
     submit; ``usb_port`` is exported so the next tool subprocess picks it up
-    (sk_usb reads SPOTTY_USB_PORT per call). Nothing restarts.
+    (sk_usb reads SPOTTY_USB_PORT per call); ``max_threads`` resizes the live
+    worker pool. Nothing restarts.
     """
     tool = (cfg.get("tool_path") or "").strip()
     bridge.store.tool = Path(tool) if tool else Path(DEFAULT_TOOL)
+    bridge.store.resize(int(cfg["max_threads"]))
     port = (cfg.get("usb_port") or "").strip()
     if port:
         os.environ["SPOTTY_USB_PORT"] = port
@@ -807,7 +846,8 @@ class BridgeServer(ThreadingHTTPServer):
     def __init__(self, address, token="", tool=DEFAULT_TOOL, python=None):
         super().__init__(address, Handler)
         self.token = token
-        self.store = JobStore(tool, python=python)
+        self.store = JobStore(tool, python=python,
+                              max_threads=app_settings.load()["max_threads"])
         self.picker = FolderPicker()
 
 

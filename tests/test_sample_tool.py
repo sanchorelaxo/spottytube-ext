@@ -20,6 +20,8 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -988,6 +990,121 @@ class TestTransferDrop(CardFixture):
                     "usb", self.root, "B", wav(9), self.root / "archive")
 
         self.assertEqual(len(seen), 1)
+
+
+class TestDeviceWriteLock(CardFixture):
+    """One device, many jobs: the write must never overlap itself.
+
+    The bridge runs several sampling jobs at once (``max_threads``). Downloads
+    and cuts may overlap, but the USB port and the SD card cannot: two writers
+    on the same tape interleave slots and corrupt the chain, and two openers
+    fight over one serial port. Every device touch therefore takes a file lock,
+    which also holds between separate processes — the bridge's tool subprocesses
+    and a hand-run CLI alike.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.install = sample_tool.sk_install
+        self.usb = sample_tool.sk_install.sk_usb
+        patch = mock.patch.dict(os.environ, {
+            "SPOTTYTUBE_WRITE_LOCK": str(self.root / "device.lock")})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    @staticmethod
+    def counting_opener(install, root, sleep=0.05):
+        """An ``open_transport`` that records how many callers overlap."""
+        state = {"active": 0, "peak": 0}
+        guard = threading.Lock()
+
+        def opener(*args, **kwargs):
+            with guard:
+                state["active"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+            time.sleep(sleep)
+            with guard:
+                state["active"] -= 1
+            return install.CardTransport(root)
+
+        return opener, state
+
+    def run_together(self, targets):
+        """Run each callable in its own thread; return their results or errors."""
+        results = [None] * len(targets)
+        barrier = threading.Barrier(len(targets))
+
+        def call(index, target):
+            barrier.wait(10)
+            try:
+                results[index] = target()
+            except Exception as error:  # noqa: BLE001 - surfaced by the test
+                results[index] = error
+
+        threads = [threading.Thread(target=call, args=(index, target))
+                   for index, target in enumerate(targets)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(20)
+            self.assertFalse(thread.is_alive(),
+                             "a job deadlocked on the device lock")
+        return results
+
+    def test_two_writes_never_overlap(self):
+        opener, state = self.counting_opener(self.install, self.root)
+        data = wav(1)
+        archive = self.root / "archive"
+
+        def job(tape):
+            return lambda: sample_tool.deliver(
+                "card", self.root, tape, data, archive)
+
+        with mock.patch.object(self.install, "open_transport", opener):
+            results = self.run_together([job("B"), job("G")])
+
+        for result in results:
+            self.assertNotIsInstance(result, Exception, msg=result)
+        self.assertEqual(state["peak"], 1,
+                         "two jobs held the device at once")
+        self.assertEqual(self.install.CardTransport(self.root).read("B", 1), data)
+        self.assertEqual(self.install.CardTransport(self.root).read("G", 1), data)
+
+    def test_a_failed_write_releases_the_lock(self):
+        def boom(*args, **kwargs):
+            raise RuntimeError("no transport today")
+
+        data, archive = wav(1), self.root / "archive"
+        with mock.patch.object(self.install, "open_transport", boom):
+            with self.assertRaises(RuntimeError):
+                sample_tool.deliver("card", self.root, "B", data, archive)
+
+        placement = sample_tool.deliver("card", self.root, "B", data, archive)
+        self.assertEqual(placement.slot, 1)
+
+    def test_the_presence_probe_holds_the_same_lock(self):
+        """Two build jobs must not poke the same serial port at once either."""
+        source = self.root / "source.wav"
+        source.write_bytes(wav(2, seconds=2))
+        opener, state = self.counting_opener(self.install, self.root)
+
+        def job(tape):
+            def run():
+                return sample_tool.build_sample(
+                    str(source), "0:00", "0:01", card=self.root,
+                    cache_dir=self.root / f"cache-{tape}",
+                    install=True, transport="usb", tape=tape)
+            return run
+
+        with mock.patch.object(self.install, "open_transport", opener):
+            with mock.patch.object(sample_tool, "_plausible",
+                                   lambda transport, card_root: False):
+                results = self.run_together([job("B"), job("G")])
+
+        for result in results:
+            self.assertNotIsInstance(result, Exception, msg=result)
+        self.assertEqual(state["peak"], 1,
+                         "two jobs touched the device at once")
 
 
 # --- Task 2: the cut-pass chain against the real ffmpeg --------------------
