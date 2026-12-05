@@ -5,3 +5,8 @@ tests/args-*.txt
 # working notes, not part of the shipped extension
 /TO-DO.txt
 /TO-DO_DONE_SO_FAR.txt
+
+# agent skill-install artifacts (regenerable via `npx skills add`)
+.agents/
+.claude/
+skills-lock.json
