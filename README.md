@@ -334,6 +334,74 @@ only after the page fails; a signed playlist expires and is refused bare, so it
 is never the first address. A plain whole-file download leaves the extractor's
 own headers alone.
 
+## What a send actually does
+
+One press of the send button is a download, a cut, a beat match and a device
+write, in that order, spread across four processes. This is that path with beat
+slicing on, which is its shipped default:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User
+    participant W as Widget panel
+    participant SW as Extension worker
+    participant B as Bridge 8765
+    participant J as Job subprocess
+    participant DL as yt-dlp
+    participant FF as ffmpeg
+    participant A as aubio
+    participant U as Spotykach USB
+    participant SD as SD card or folder
+
+    User->>W: SET START, SET END, pick speed, click Send to deck
+    W->>W: read page URL and range, re-check the 42 s stored cap
+    W->>SW: message type sample with url, start, end, speed
+    SW->>B: POST /sample
+    B->>J: queue the job in the worker pool
+    B-->>W: 202 with job_id
+    Note over W,B: the widget polls the job every 1.2 s while it runs
+
+    J->>J: presence probe under the device lock
+    J->>DL: fetch the section, one second of headroom each side
+    DL-->>J: audio file, or the whole file plus a warning
+    J->>FF: cut the range through the filter chain
+    opt speed is not 1x
+        J->>FF: re-record at the chosen rate
+    end
+    J->>FF: final filters and the true-peak limiter
+    J->>A: detect beats on the finished bytes
+    alt usable BPM
+        J->>FF: re-slice to the first and last beat
+    else too few beats, no pulse, or no aubio
+        J->>J: slice_no_bpm, so warn or skip ships it uncut and block stops here
+    end
+
+    J->>J: take the device lock
+    alt the unit answers
+        J->>U: open the CDC port, write the WAV to its tape slot
+        U-->>J: file accepted
+    else no unit, a card or chosen folder
+        J->>SD: write into SK/tape/slot, bump or append
+        SD-->>J: file written
+    end
+    J->>J: close the transport, release the device lock
+
+    J-->>B: job done with the result block
+    B-->>W: tape, slot, shipped seconds, transport
+    W->>User: saved to G/2.WAV, 12.3 s from 15 s, via usb
+```
+
+Three things the picture is there to make plain. The aubio pass runs on the
+finished bytes, after the cut, the re-time and the final filters, so a speed
+change cannot move the beats out from under the cut; a sample it cannot measure
+follows `slice_no_bpm` instead of failing. Only two steps in the whole job touch
+the instrument, the presence probe and the write, and both sit inside the device
+lock, so concurrent jobs never interleave slots on one tape. And USB and the
+card are the same write path with a different transport underneath, which is why
+the status line reports a tape and slot either way, plus `via folder` when a
+chosen folder stood in for a card.
+
 ## Settings
 
 One JSON file holds every user-adjustable value:
