@@ -422,7 +422,7 @@ def main(argv=None):
                     "bridge at logon and now.")
     parser.add_argument("--port", type=int,
                         default=int(os.environ.get("SPOTTYTUBE_PORT", DEFAULT_PORT)),
-                        help="another port; edit the extension to match (see INSTALL)")
+                        help="another port; edit the extension to match (see INSTALL.md)")
     parser.add_argument("--no-autostart", action="store_true",
                         help="start the bridge now, but not at logon")
     parser.add_argument("--skip-programs", action="store_true",

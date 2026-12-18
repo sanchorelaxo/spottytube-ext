@@ -1,0 +1,159 @@
+# Using the widget
+
+Everything the panel does: its controls, the per-site access grant, the toolbar
+popup and long-source downloads. Install and settings live in
+[README.md](../README.md).
+
+## Panel controls
+
+- **SET START / SET END** button, one press per index: the first click stores
+  the player's current position as the in-point, the second click stores the
+  out-point (and stops there), a third click starts a new pair.
+- **Hold the same button** (~0.5 s) to reset both indexes.
+- Two half-height quick toggles sit to the right of the set button, which
+  takes 75% of the row: **BPM** flips `slice_to_beat` (orange is off, green is
+  on) and **VOX** flips the speech band (the same four keys the panel's
+  **Isolate audio speech** tick uses). Each click saves its setting through
+  the bridge and applies to the next send.
+- If you click behind the in-point, the in-point moves rather than producing an
+  impossible range.
+- Once the in-point is picked, an **AUTO-END IN** countdown runs 42 s while the
+  player is actually playing; the last 5 s flash red every half second. Pausing
+  or ending the player freezes the countdown on its remaining time (a frozen
+  danger warning holds solid instead of blinking), and resuming continues from
+  where it stopped. If it reaches zero with no out-point clicked, the player's
+  position at the elapse becomes the out-point
+  automatically. Because the count is wall time while the deck cap is on
+  stored seconds, a slow rate can leave the position a hair over the cap
+  (32 s of source at 0.75x stores as 42.7 s); the auto out-point is then
+  trimmed to the longest whole-second range that fits, and the status says
+  so. A manual SET END is never trimmed: over the cap it is flagged instead.
+  Picking an out-point, holding to reset, or moving to another video stops
+  the count.
+- **Bump / Append** picks where on the tape chain the sample lands (see Slot
+  order in [DEVELOPMENT.md](DEVELOPMENT.md)). The deck choice is gone: files
+  live in the `B G P R T Y` directories, not on a deck. `--tape` picks the
+  tape the chain starts at.
+- **Playback speed** slider (0.25x-2x, in 0.05 steps) says how fast the range
+  was heard. The slice is cut normally and then re-recorded in a second ffmpeg
+  pass, so the deck still gets an ordinary normal-speed WAV — just a longer or
+  shorter one: 4 s at 0.5x becomes 8 s, 6 s at 2x becomes 3 s. 1x skips the
+  pass entirely.
+- **SNAP TO PLAYER** keeps the slider on the rate the page's `<video>` element
+  is actually running at (`playbackRate`, read every 0.5 s, no site API). Turn
+  it off and the slider stays where the player left it. The button is
+  `aria-pressed`; the readout shows the current rate.
+- **Send to deck** posts the range. The button names where the sample goes:
+  **Send to deck** over USB, **Save to card** or **Save to folder**, with the
+  path on hover; the status line reports where the sample
+  landed on the unit — its tape directory and slot, like `G/2.WAV` — not the
+  generated segment file on this machine.
+- Green dot: the bridge is up and something can take a sample. Red dot: the
+  bridge is down, or neither USB nor a card is available (the Send button is
+  disabled). It re-checks every 5 s while red, every 20 s while green, and
+  at once when you come back to the tab, so a cable plugged in or a card
+  inserted shows up without reloading the page.
+- **Card list**, under the status line when the card needs you: the FAT
+  drives the bridge can see, with size and state. A drive without an `SK`
+  folder gets **Set up as Spotykach card**, which creates the empty folder and
+  sends samples there. With two set-up cards in readers, nothing is written
+  until you press **Use this card** on one; the choice is remembered
+  (`card_root`). With no Spotykach on USB and no set-up card in a reader,
+  **Choose a folder…** opens the system's folder dialog; the folder you pick
+  gets an `SK` folder and stands in for the card (`card_folder`) until a
+  set-up card is back in a reader or you press **Forget this folder**.
+  Hidden while USB carries the samples.
+- **Gear button** opens the settings panel: every setting from
+  `tools/settings.py` rendered from the schema the bridge serves (labels,
+  controls, ranges, hover help). Save validates, stores, applies without a
+  restart and closes the panel like Cancel; **Settings** below writes the same
+  list out in prose, with suggested
+  uses. **Restart bridge service** at the bottom restarts the systemd unit
+  so the bridge reloads the code on disk — use it after editing bridge or tool
+  code, since a running service keeps the build it started with. The panel
+  waits for the service to come back and re-syncs, showing the new version.
+- Drag the title bar to move it; position, save mode, collapsed state, speed
+  and snap persist.
+
+The **toolbar button** opens a small popup. **Show the panel on video pages**
+hides or shows the panel on every open tab at once; a hidden panel stops
+asking the bridge. Below it the popup says whether the bridge runs and where
+samples go. **Restart** is the gear panel's restart (exit 70, back within a
+few seconds on the code on disk). **Stop** stops it until the next sign-in to
+the computer (not the browser): it exits 0, which neither systemd's
+`Restart=on-failure` nor the Windows supervisor restarts. **Start** starts
+it again.
+
+An extension can't start a program, so Start goes through a helper the
+installer registers with the browser for this extension only (native
+messaging): `bridge/start_host.py` starts the Windows supervisor or
+`systemctl --user start spottytube-bridge`, and the popup waits for it to
+answer. The registration names the extension's ID, which Chrome derives from
+the folder it was loaded from, so load `extension/` from this checkout.
+After an install from before Start existed, run the installer once more.
+Where the helper can't be reached (not registered yet, or a Flatpak or snap
+browser, whose sandbox doesn't run it), the popup says how to start the
+bridge by hand.
+
+Times are whole seconds; `sample_tool` parses `SS`, `MM:SS` or `HH:MM:SS`.
+The 42 s ceiling applies to what gets STORED, not to the range you pick:
+stored seconds are the range divided by the speed you heard it at. Slowing
+down does not buy a longer selection — at 0.5x only 21 s of source fits in
+42 s of tape. Speeding up lets a longer source range fit the same tape — at
+1.5x, 63 s of source becomes a 42 s sample: the cut is taken at normal speed
+and re-timed at 1.5x when it is built. The widget, the bridge and the tool all
+refuse a range whose stored length is over 42 s.
+
+## Site access
+
+The manifest ships with access to all sites (`*://*/*`), so the panel appears on
+any page with a playable video and there is no grant to click. That also means
+there is no allow-list to keep in sync when you want to try another site.
+
+What has been driven for real so far: youtube.com, rumble.com, a plain page
+whose player is video.js, and a generic HTML5 embed. Everything else rides the
+same code path, but has not been run.
+
+Two things can still get in the way.
+
+- **A site withheld by you.** The extensions page can set SpottyTube back to
+  "on click" or "on specific sites"; that site then gets no panel, and nothing
+  inside the page can ask for it. Open the page, click the SpottyTube button in
+  the toolbar, and press **Allow this site**: the popup grants just that origin
+  (scheme, host and port), reloads the tab, and the panel appears. The button
+  only shows when the origin is out of reach.
+- **Changing the list rather than the grant.** The match list is one array in
+  `extension/manifest.json` (`host_permissions` and `content_scripts.matches`).
+  Narrowing it to named sites is one edit plus Reload on the extensions page; a
+  pattern's host can only be `*`, `*.domain` (subdomains, not the bare domain),
+  or one exact host.
+
+Neither setting makes a panel appear on a page without a playable video.
+
+## Long sources
+
+A few seconds out of an hour-long film should not download the other hour. The
+downloader is asked for just the section the range needs
+(`--download-sections`), with one second of headroom on each side so a cut on a
+frame boundary cannot land a fraction early, and the second you asked for is
+measured from the section's own clock. The same seconds cut from a section and
+cut from a whole file are byte-identical audio.
+
+The flag is the downloader's to refuse: an older yt-dlp, or an extractor that
+cannot cut, comes back with an error. The tool then fetches the whole file, so
+the job still finishes, and the job's message says "fetched the whole file",
+because otherwise the only symptom is a job that takes minutes instead of
+seconds. Nothing to configure; this is how every download behaves.
+
+A range is cut by ffmpeg, which fetches the media itself and so has none of the
+headers the page's extractor would send. A CDN that checks where a request came
+from answers 410 to every segment without them, which is why the cut carries
+`--referer` with the page's origin.
+
+For the same reason the widget sends the page it is on, not a URL lifted out of
+the player: the extractor resolves the page, mints a fresh signed URL and sends
+the headers the CDN wants. When the player was fed a playlist (a blob player
+whose extractor is broken), that playlist rides along as `media` and is tried
+only after the page fails; a signed playlist expires and is refused bare, so it
+is never the first address. A plain whole-file download leaves the extractor's
+own headers alone.

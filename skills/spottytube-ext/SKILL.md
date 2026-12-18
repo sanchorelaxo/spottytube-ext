@@ -404,7 +404,12 @@ bump is describing drift, not a decision.
   resolver proves nothing. install.sh REPORTS an optional dependency, it never
   installs one: the path when found, a warning plus the install command on
   stderr when not. Pin the docs to the installer -- a test reads README and
-  INSTALL and fails when either drops the package name or its install line.
+  INSTALL.md and fails when either drops the package name or its install line.
+- **Docs layout**: README.md is the user front page and holds `## Settings`
+  (pinned by tests/test_settings.py); INSTALL.md is the step-by-step install
+  guide; docs/WIDGET.md holds widget controls, site access and long sources;
+  docs/DEVELOPMENT.md holds the send pipeline, slot order, bridge API and the
+  test-module inventory. `test_install_deps.py` pins README.md and INSTALL.md.
 - **Never render an ffmpeg time argument with `str(float)`.** `str(5e-05)` is
   `"5e-05"` and ffmpeg refuses scientific notation as a time value (measured:
   exit 234, "Invalid duration specification"), so any seek or pad bound inside
