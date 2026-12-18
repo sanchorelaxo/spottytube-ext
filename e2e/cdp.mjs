@@ -94,6 +94,31 @@ export async function evalIn(handle, expr, awaitPromise = true) {
   return r.result.value;
 }
 
+// Attach to the SpottyTube extension's own service worker. Returns an rpc()
+// handle, or null when none shows up.
+//
+// Pages bring service workers too (YouTube has one) and so do other
+// extensions, so the first worker in the list is not always ours. The manifest
+// name decides.
+export async function attachExtensionWorker(debugEndpoint, { tries = 20, intervalMs = 250 } = {}) {
+  for (let i = 0; i < tries; i++) {
+    for (const t of await targets(debugEndpoint)) {
+      if (t.type !== "service_worker" || !t.url.startsWith("chrome-extension://")) continue;
+      let handle = null;
+      try {
+        handle = await rpc(t.webSocketDebuggerUrl);
+        const name = await evalIn(handle, "chrome.runtime.getManifest().name");
+        if (/spottytube/i.test(name)) return handle;
+      } catch {
+        // The worker went to sleep between the list and the attach.
+      }
+      if (handle) handle.close();
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return null;
+}
+
 // --- Browser detection ---------------------------------------------------
 
 // Classify a process comm/exe basename into a brand. Order matters:

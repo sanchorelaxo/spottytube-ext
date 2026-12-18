@@ -27,7 +27,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { targets, rpc, evalIn, detectBrowser } from "./cdp.mjs";
+import { targets, rpc, evalIn, detectBrowser, attachExtensionWorker } from "./cdp.mjs";
 
 const DEBUG = process.env.DEBUG || "http://127.0.0.1:9333";
 const VIDEO = process.env.VIDEO || "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
@@ -76,13 +76,12 @@ await ws.call("Page.navigate", { url: VIDEO });
 await sleep(7000);
 await sleep(1000);
 
-const worker = (await targets(DEBUG)).find((t) => t.type === "service_worker");
-if (!worker) {
-  console.log("NO WORKER after wake");
+const sw = await attachExtensionWorker(DEBUG);
+if (!sw) {
+  console.log("NO WORKER: the SpottyTube extension is not loaded or not awake");
   ws.close();
   process.exit(3);
 }
-const sw = await rpc(worker.webSocketDebuggerUrl);
 await sw.call("Network.enable");
 
 // Shadow-root helper: run an expression inside the widget host's shadowRoot.

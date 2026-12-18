@@ -51,7 +51,7 @@ range. On success the last stdout line is `JOB_ID: <id>`.
 ## Scripts
 
 - cdp.mjs — reusable CDP library (no npm install): target discovery, websocket
-  rpc, `evalIn`, and `detectBrowser`.
+  rpc, `evalIn`, `attachExtensionWorker`, and `detectBrowser`.
 - e2e_send.mjs — seek, SET START, seek, SET END, click Send to deck, print the
   bridge job id. Imports the primitives from cdp.mjs instead of inlining them.
 - brave_live.mjs — attach to YOUR browser with YOUR logged-in tabs, over CDP on
@@ -139,10 +139,15 @@ about which engine and brand it drove.
 | START  | in-point, seconds from video start       | 3                                         |
 | END    | out-point, seconds from video start      | 8                                         |
 
-On success the last stdout line is `JOB_ID: <id>`. Poll the bridge for the
-result:
+On success the last stdout line is `JOB_ID: <id>`. Exit codes: 0 job id
+captured, 2 Send stayed disabled, 3 no page or no SpottyTube worker, 4 Send was
+clicked but no job id came back. Poll the bridge for the result:
 
+    # Linux
     curl -s http://127.0.0.1:8765/jobs/<id> | python3 -m json.tool
+
+    # Windows (PowerShell)
+    Invoke-RestMethod http://127.0.0.1:8765/jobs/<id> | ConvertTo-Json -Depth 5
 
 The result's `installed` and `transport` fields are the write-path verdicts;
 confirm physically on the instrument before trusting them alone.
@@ -195,6 +200,10 @@ selector now ends in a `/best` fallback, so a saved
 
 ## Gotchas learned the hard way
 
+- The first `service_worker` in `/json/list` is not always the extension's:
+  YouTube registers one of its own. Use `attachExtensionWorker` from cdp.mjs,
+  which checks the manifest name. Attached to the wrong worker, a run sees no
+  `POST /sample` and the job id comes back null.
 - The MV3 service worker goes idle and drops off `/json/list`. Load the page
   first (that re-wakes it), wait ~1s, then attach to the freshly-listed worker
   target before enabling Network capture. Attaching before the wake misses the

@@ -11,6 +11,8 @@ Run: python3 -m unittest tests.test_sk_usb -v
 import os
 import struct
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -281,10 +283,62 @@ class TestMidiPortReappears(unittest.TestCase):
              mock.patch.object(sk_usb.subprocess, "run"), \
              mock.patch.object(sk_usb, "find_serial_port",
                                return_value="/dev/ttyACM0"), \
+             mock.patch.object(sk_usb, "midi_wait",
+                               return_value=sk_usb.MIDI_WAIT), \
              mock.patch.object(sk_usb.time, "sleep"):
             status = sk_usb.enter_transfer_mode()
         self.assertEqual(status, 0)
         self.assertEqual(answers, [])
+
+
+class TestMidiWaitNeedsARecentSession(unittest.TestCase):
+    """Only a job behind a USB session waits for the port to come back.
+
+    Without this every card-only send waited MIDI_WAIT for a deck that was
+    never connected before it fell back to the card.
+    """
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        # A folder that does not exist yet, as on a first run.
+        self.home = Path(folder.name) / "spottytube"
+        patch = mock.patch.dict(os.environ, {
+            "SPOTTYTUBE_SETTINGS": str(self.home / "settings.json")})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def age(self, seconds):
+        then = time.time() - seconds
+        os.utime(self.home / "usb-session", (then, then))
+
+    def test_no_session_yet_means_no_wait(self):
+        self.assertEqual(sk_usb.midi_wait(), 0.0)
+
+    def test_a_session_that_just_closed_means_the_full_wait(self):
+        sk_usb.SkLink(FakePort(), timeout=0.05).close()
+        self.assertEqual(sk_usb.midi_wait(), sk_usb.MIDI_WAIT)
+
+    def test_opening_the_deck_counts_as_a_session(self):
+        with mock.patch.object(sk_usb, "find_serial_port", return_value="COM9"), \
+             mock.patch.object(sk_usb, "open_serial", return_value=FakePort()):
+            sk_usb.SkLink.open()
+        self.assertEqual(sk_usb.midi_wait(), sk_usb.MIDI_WAIT)
+
+    def test_an_old_session_means_no_wait(self):
+        sk_usb.note_session()
+        self.age(sk_usb.SESSION_RECENT + 1)
+        self.assertEqual(sk_usb.midi_wait(), 0.0)
+
+    def test_a_clock_set_back_does_not_keep_the_wait_on(self):
+        sk_usb.note_session()
+        self.age(-3600)
+        self.assertEqual(sk_usb.midi_wait(), 0.0)
+
+    def test_a_folder_that_cannot_be_written_is_not_an_error(self):
+        self.home.write_text("a file where the folder should be")
+        sk_usb.note_session()
+        self.assertEqual(sk_usb.midi_wait(), 0.0)
 
 
 if __name__ == "__main__":

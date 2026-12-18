@@ -45,6 +45,8 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
+import settings as st_settings
+
 try:
     import termios
 except ImportError:          # Windows has no termios
@@ -64,6 +66,36 @@ ENTER_REPLY_WAITS = (2.0, 3.0)
 #: second after that (kernel: disconnect at :53, MIDI at :54), so a job
 #: queued behind the previous one starts with no port at all.
 MIDI_WAIT = 5.0
+
+#: Only a deck that was in transfer mode a moment ago can be in that gap, so
+#: nothing else waits: a card-only send must not pay MIDI_WAIT for a deck that
+#: is not there. Transfer mode ends on its own within a minute.
+SESSION_RECENT = 60.0
+
+
+def _session_mark():
+    """The file whose time says when a deck was last in transfer mode."""
+    return st_settings.config_path().parent / "usb-session"
+
+
+def note_session():
+    """Record a transfer-mode session for the next job, a separate process."""
+    try:
+        mark = _session_mark()
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
+    except OSError:
+        pass                    # only costs the next job its wait
+
+
+def midi_wait():
+    """Seconds to wait for the MIDI port: MIDI_WAIT after a recent session."""
+    try:
+        age = time.time() - _session_mark().stat().st_mtime
+    except OSError:
+        return 0.0
+    # abs: a clock set back must not make the mark look recent for long.
+    return MIDI_WAIT if abs(age) < SESSION_RECENT else 0.0
 
 
 def _windows():
@@ -309,7 +341,7 @@ def enter_transfer_mode(midi_port=None, timeout=4.0):
     if amidi is None:
         raise DeviceNotFound("alsa-utils is missing (needs amidi)")
 
-    port = midi_port or find_midi_port(wait=MIDI_WAIT)
+    port = midi_port or find_midi_port(wait=midi_wait())
     if not port:
         raise DeviceNotFound(
             "no Spotykach USB MIDI port — connect it through the rear USB-C port"
@@ -357,15 +389,18 @@ NO_MIDI_PORT = "no Spotykach USB MIDI port — connect it through the rear USB-C
 
 
 def enter_transfer_mode_windows(open_session=None, waits=ENTER_REPLY_WAITS,
-                                port_wait=MIDI_WAIT):
+                                port_wait=None):
     """The Windows switch: SysEx through winmm, sent twice at most.
 
     Returns 0 once the device said OK, or once its MIDI port went away: the
     device switched and only its reply was lost. The MIDI ports are closed
-    as soon as either happens (see ***.MidiSession). ``open_session`` stands
-    in for MidiSession in the tests. A missing port is retried for
-    ``port_wait`` seconds, because the deck re-enumerates after a transfer.
+    as soon as either happens (see sk_usb_windows.MidiSession).
+    ``open_session`` stands in for MidiSession in the tests. A missing port is
+    retried for ``port_wait`` seconds (default :func:`midi_wait`), because the
+    deck re-enumerates after a transfer.
     """
+    if port_wait is None:
+        port_wait = midi_wait()
     if open_session is None:
         def open_session():
             return _windows().MidiSession("spotykach")
@@ -610,6 +645,7 @@ class SkLink:
             port = find_serial_port(wait=6.0)
         if not port:
             raise DeviceNotFound("Spotykach serial port did not appear")
+        note_session()
         return cls(port, timeout=timeout)
 
     # -- framing --
@@ -799,6 +835,7 @@ class SkLink:
         except Exception:
             pass
         self.port.close()
+        note_session()
 
     def __enter__(self):
         self.hello()

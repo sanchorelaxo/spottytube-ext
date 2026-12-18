@@ -98,10 +98,26 @@ class TestWindowsSwitch(unittest.TestCase):
             return session
 
         with mock.patch.object(sk_usb, "find_serial_port", return_value=None), \
+             mock.patch.object(sk_usb, "midi_wait",
+                               return_value=sk_usb.MIDI_WAIT), \
              mock.patch.object(sk_usb.time, "sleep"):
             self.assertEqual(sk_usb.enter_transfer_mode_windows(appears), 0)
         self.assertEqual(len(calls), 3)
         self.assertEqual(session.sent, [sk_usb.SYSEX_ENTER])
+
+    def test_a_missing_port_fails_at_once_without_a_recent_session(self):
+        looks = []
+
+        def missing():
+            looks.append(1)
+            raise LookupError("spotykach")
+
+        with mock.patch.object(sk_usb, "midi_wait", return_value=0.0), \
+             mock.patch.object(sk_usb.time, "sleep") as sleep:
+            with self.assertRaises(sk_usb.DeviceNotFound):
+                sk_usb.enter_transfer_mode_windows(missing)
+        self.assertEqual(len(looks), 1)
+        sleep.assert_not_called()
 
     def test_a_port_held_by_another_program_says_so(self):
         def held():

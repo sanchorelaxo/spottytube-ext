@@ -19,7 +19,7 @@
 // Prints one key per line, ending with PAYLOAD: {...} or NO_PAYLOAD: <reason>.
 
 import { setTimeout as sleep } from "node:timers/promises";
-import { targets, rpc, evalIn, detectBrowser } from "./cdp.mjs";
+import { targets, rpc, evalIn, detectBrowser, attachExtensionWorker } from "./cdp.mjs";
 
 const DEBUG = process.env.DEBUG || "http://127.0.0.1:9333";
 const VIDEO = process.env.VIDEO || "http://127.0.0.1:8798/videojs.html";
@@ -147,15 +147,14 @@ if (afterSet.sendDisabled) {
   process.exit(2);
 }
 
-// Loading the page wakes the MV3 service worker; re-fetch the target list so we
-// attach to the fresh worker, not the stale entry from before the wake.
-const worker = (await targets(DEBUG)).find((t) => t.type === "service_worker");
-if (!worker) {
-  console.log("NO WORKER after wake");
+// Loading the page wakes the MV3 service worker; attach only now, so we get the
+// fresh worker and not the stale entry from before the wake.
+const sw = await attachExtensionWorker(DEBUG);
+if (!sw) {
+  console.log("NO WORKER: the SpottyTube extension is not loaded or not awake");
   ws.close();
   process.exit(3);
 }
-const sw = await rpc(worker.webSocketDebuggerUrl);
 await sw.call("Network.enable");
 
 await widget(`(() => { s.querySelector('.send').click(); })()`);
