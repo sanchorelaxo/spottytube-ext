@@ -2478,23 +2478,46 @@ class TestRangedDownload(unittest.TestCase):
         bindir.mkdir()
         self.log = bindir / "runs.json"
         self.fail_on_section = bindir / "refuse"
+        self.stub = bindir / "stub"
+        self.playlist = bindir / "playlist"
+        subprocess.run(
+            [shutil.which("ffmpeg") or "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "40",
+             "-c:a", "aac", str(bindir / "source.m4a")], check=True)
         fakebin.write(bindir, "yt-dlp", (
-            "import pathlib, sys\n"
+            "import pathlib, sys, wave\n"
             "args = sys.argv[1:]\n"
             "here = pathlib.Path(__file__).parent\n"
             "if '--version' in args:\n"
             "    print('9999.01.01')\n"
             "    sys.exit(0)\n"
             "runs = here / 'runs.json'\n"
-            "runs.write_text((runs.read_text() if runs.exists() else '')"
+            "runs.write_text((runs.read_text() if runs.exists() else '')\n"
             " + ' '.join(args) + '\\n')\n"
             "if '--download-sections' in args and (here / 'refuse').exists():\n"
-            "    print('ERROR: This format does not support sections',"
+            "    print('ERROR: This format does not support sections',\n"
             " file=sys.stderr)\n"
             "    sys.exit(1)\n"
-            "out = pathlib.Path(args[args.index('-o') + 1]"
+            "if '-g' in args:\n"
+            "    if (here / 'playlist').exists():\n"
+            "        print('https://media.example.net/api/manifest/hls_playlist/index.m3u8?tok=1')\n"
+            "    else:\n"
+            "        print(str(here / 'source.m4a'))\n"
+            "    sys.exit(0)\n"
+            "seconds = 30.0\n"
+            "if '--download-sections' in args:\n"
+            "    spec = args[args.index('--download-sections') + 1]\n"
+            "    a, b = (float(x) for x in spec.lstrip('*').split('-'))\n"
+            "    seconds = max(b - a, 0.0)\n"
+            "    if (here / 'stub').exists():\n"
+            "        seconds = 0.02\n"
+            "out = pathlib.Path(args[args.index('-o') + 1]\n"
             ".replace('%(ext)s', 'mp4'))\n"
-            "out.write_bytes(b'RIFF0000WAVE')\n"
+            "with wave.open(str(out), 'wb') as wav:\n"
+            "    wav.setnchannels(1)\n"
+            "    wav.setsampwidth(2)\n"
+            "    wav.setframerate(8000)\n"
+            "    wav.writeframes(b'\\x00\\x00' * int(seconds * 8000))\n"
         ))
         path = mock.patch.dict(
             os.environ,
@@ -2570,6 +2593,54 @@ class TestRangedDownload(unittest.TestCase):
         self.assertIn("--download-sections", self.runs()[0])
         self.assertNotIn("--download-sections", self.runs()[-1])
 
+    def test_a_stub_section_is_cut_straight_from_the_resolved_stream(self):
+        # The whole file is the last resort, not the second step: yt-dlp's
+        # ranged download exits 0 with a 23 ms stub on a live-broadcast replay,
+        # but resolving the stream URL and letting ffmpeg seek to the second
+        # asks the CDN for just that range and returns it in one request.
+        self.stub.write_text("stub")
+        got = self.download(span=(20, 32))
+        self.assertEqual(got.offset, 19.0)
+        self.assertFalse(got.fallback)
+        self.assertGreater(sample_tool._media_seconds(got.path), 13.0)
+        self.assertEqual(len(self.runs()), 2)
+        self.assertIn("-g", self.runs()[-1])
+        whole = [a for a in self.runs() if "-g" not in a]
+        self.assertTrue(all("--download-sections" in a for a in whole))
+
+    def test_a_playlist_is_never_cut_with_ffmpeg_seek(self):
+        # On an HLS live DVR manifest, ffmpeg's -ss counts from the current
+        # sliding window, not from the broadcast start: a seek to 689 s came
+        # back with 14 s of the right length from the wrong part of the stream.
+        # So a stub from a playlist falls through to the whole file instead.
+        self.stub.write_text("stub")
+        self.playlist.write_text("live")
+        direct = mock.patch.object(
+            sample_tool.wb, "ffmpeg",
+            side_effect=AssertionError("ffmpeg must not seek into a playlist"))
+        stub = direct.start()
+        self.addCleanup(direct.stop)
+        got = self.download(span=(20, 32))
+        stub.assert_not_called()
+        self.assertTrue(got.fallback)
+        self.assertEqual(got.offset, 0.0)
+        self.assertEqual(len(self.runs()), 3)
+        self.assertIn("-g", self.runs()[1])
+        self.assertNotIn("-g", self.runs()[-1])
+        self.assertNotIn("--download-sections", self.runs()[-1])
+
+    def test_an_empty_cached_section_is_discarded_and_refetched(self):
+        # A stub left in the cache used to shadow every retry of the same
+        # range: the same bad file was reused until it was deleted by hand.
+        first = self.download(span=(600, 612))
+        Path(first.path).write_bytes(b"RIFF0000WAVE")
+        again = self.download(span=(600, 612))
+        self.assertEqual(again.path, first.path)
+        self.assertEqual(again.offset, 599.0)
+        self.assertFalse(again.fallback)
+        self.assertEqual(len(self.runs()), 2)
+        self.assertGreater(sample_tool._media_seconds(again.path), 10.0)
+
     def test_a_local_file_is_not_a_fallback(self):
         # Nothing was downloaded, so there is nothing to warn about: the same
         # zero offset must not mean "we gave up on the range".
@@ -2609,7 +2680,7 @@ class TestPageThenMedia(unittest.TestCase):
         self.log = bindir / "runs.json"
         self.broken = bindir / "page-broken"
         fakebin.write(bindir, "yt-dlp", (
-            "import pathlib, sys\n"
+            "import pathlib, sys, wave\n"
             "args = sys.argv[1:]\n"
             "here = pathlib.Path(__file__).parent\n"
             "if '--version' in args:\n"
@@ -2618,23 +2689,26 @@ class TestPageThenMedia(unittest.TestCase):
             "runs = here / 'runs.json'\n"
             "runs.write_text((runs.read_text() if runs.exists() else '')\n"
             " + ' '.join(args) + '\\n')\n"
-            "if (here / 'page-broken').exists()"
-            " and args[-1] == 'https://page.example.com/watch/9':\n"
-            "    print('ERROR: [generic] Unable to extract player data',"
-            " file=sys.stderr)\n"
+            "if (here / 'page-broken').exists() and args[-1] == 'https://page.example.com/watch/9':\n"
+            "    print('ERROR: [generic] Unable to extract player data', file=sys.stderr)\n"
             "    sys.exit(1)\n"
-            "if (here / 'media-broken').exists()"
-            " and args[-1].startswith('https://media.example.net/'):\n"
-            "    print('ERROR: unable to download video data:"
-            " HTTP Error 410: Gone', file=sys.stderr)\n"
+            "if (here / 'media-broken').exists() and args[-1].startswith('https://media.example.net/'):\n"
+            "    print('ERROR: unable to download video data: HTTP Error 410: Gone', file=sys.stderr)\n"
             "    sys.exit(1)\n"
             "if (here / 'refuse').exists() and '--download-sections' in args:\n"
-            "    print('ERROR: this downloader cannot cut a section',"
-            " file=sys.stderr)\n"
+            "    print('ERROR: this downloader cannot cut a section', file=sys.stderr)\n"
             "    sys.exit(1)\n"
-            "out = pathlib.Path(args[args.index('-o') + 1]"
-            ".replace('%(ext)s', 'mp4'))\n"
-            "out.write_bytes(b'RIFF0000WAVE')\n"
+            "seconds = 30.0\n"
+            "if '--download-sections' in args:\n"
+            "    spec = args[args.index('--download-sections') + 1]\n"
+            "    a, b = (float(x) for x in spec.lstrip('*').split('-'))\n"
+            "    seconds = max(b - a, 0.0)\n"
+            "out = pathlib.Path(args[args.index('-o') + 1].replace('%(ext)s', 'mp4'))\n"
+            "with wave.open(str(out), 'wb') as wav:\n"
+            "    wav.setnchannels(1)\n"
+            "    wav.setsampwidth(2)\n"
+            "    wav.setframerate(8000)\n"
+            "    wav.writeframes(b'\\x00\\x00' * int(seconds * 8000))\n"
         ))
         path = mock.patch.dict(os.environ, {
             "PATH": bindir.as_posix() + os.pathsep + os.environ["PATH"]})

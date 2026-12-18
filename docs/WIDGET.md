@@ -140,10 +140,24 @@ measured from the section's own clock. The same seconds cut from a section and
 cut from a whole file are byte-identical audio.
 
 The flag is the downloader's to refuse: an older yt-dlp, or an extractor that
-cannot cut, comes back with an error. The tool then fetches the whole file, so
-the job still finishes, and the job's message says "fetched the whole file",
-because otherwise the only symptom is a job that takes minutes instead of
-seconds. Nothing to configure; this is how every download behaves.
+cannot cut, comes back with an error. It can also fail quietly: a replay of a
+live broadcast has no content length, and yt-dlp exits 0 after writing a single
+AAC packet (23 ms) for a requested range, which turns into a cut-time "source
+is shorter than the requested range" error. So the section's length is measured
+with ffprobe after it lands (and again before a cached section is reused), and
+a section that came back short is deleted. A short section is then fetched
+without yt-dlp's section flag: `yt-dlp -g` resolves the stream URL and ffmpeg
+seeks straight to the second (`-ss`/`-t` with stream copy), so the CDN still
+answers with just those seconds instead of the whole file. That seek is only
+used for a plain media URL: when `-g` resolves to an HLS manifest, ffmpeg's
+`-ss` counts from the current DVR window rather than the start of the
+broadcast, so the cut would be the right length from the wrong part of the
+stream. A playlist is therefore left to yt-dlp's own fragment-aware range
+download, and a stub from a playlist goes straight to the whole file. Only
+when the URL cannot be resolved or that cut also comes back short does the
+tool fetch the whole file, and the job's message says "fetched the whole
+file", because otherwise the only symptom is a job that takes minutes instead
+of seconds. Nothing to configure; this is how every download behaves.
 
 A range is cut by ffmpeg, which fetches the media itself and so has none of the
 headers the page's extractor would send. A CDN that checks where a request came

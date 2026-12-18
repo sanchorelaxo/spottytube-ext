@@ -645,8 +645,8 @@ class Download:
     ``offset`` is the second the file starts at, so the cut is measured from
     there: a ranged download begins at its section's first second, a whole
     file at zero. ``fallback`` is true when the caller asked for a range and
-    the downloader refused it, which is the only case where a job silently
-    costs a whole download instead of a few seconds.
+    the downloader refused it or delivered a stub, which is the only case
+    where a job silently costs a whole download instead of a few seconds.
     """
 
     path: Path
@@ -705,8 +705,10 @@ def ensure_source(url, cache_dir, source=None, download_format=None, span=None,
     tag = sid if request is None else f"{sid}_sec_{request[0]:g}-{request[1]:g}"
     cached = _downloaded(cache_dir, tag)
     if cached:
-        return Download(cached[0], sid,
-                        request[0] if request is not None else 0.0)
+        if request is None or _section_landed(cached[0], request):
+            return Download(cached[0], sid,
+                            request[0] if request is not None else 0.0)
+        cached[0].unlink(missing_ok=True)
 
     fmt = _with_fallback(download_format or st_settings.load().get("download_format")
                          or st_settings.defaults()["download_format"])
@@ -732,6 +734,7 @@ def ensure_source(url, cache_dir, source=None, download_format=None, span=None,
     # file: a full download is the last resort, never the second step.
     urls = [page] if not media or str(media) == page else [page, str(media)]
     last = None
+    stub = False
     for section in ([request] if request is not None else []) + [None]:
         target = tag if section is not None else sid
         if section is None:
@@ -745,10 +748,20 @@ def ensure_source(url, cache_dir, source=None, download_format=None, span=None,
             result = fetch(target, section, target_url, ask)
             got = _downloaded(cache_dir, target)
             if result.returncode == 0 and got:
+                if section is not None and not _section_landed(got[0], section):
+                    got[0].unlink(missing_ok=True)
+                    stub = True
+                    last = result
+                    continue
                 offset = section[0] if section is not None else 0.0
                 fallback = section is None and request is not None
                 return Download(got[0], sid, offset, fallback)
             last = result
+        if stub:
+            direct = _fetch_range_with_ffmpeg(
+                tool, node, fmt, urls, section, cache_dir, tag, referer)
+            if direct is not None:
+                return Download(direct, sid, section[0], False)
     detail = (last.stderr or last.stdout).strip().splitlines()
     tail = detail[-1] if detail else "no output"
     raise RuntimeError(f"downloader failed: {tail}")
@@ -758,6 +771,86 @@ def _downloaded(cache_dir, tag):
     """Finished downloads for ``tag``, ignoring partial and state files."""
     found = sorted(cache_dir.glob(f"{tag}.*"))
     return [p for p in found if p.suffix not in (".part", ".ytdl")]
+
+
+def _media_seconds(path):
+    """Duration of a media file in seconds, or ``0.0`` if it cannot be read."""
+    result = subprocess.run(
+        [wb.ffprobe(), "-v", "error",
+         "-show_entries", "format=duration",
+         "-of", "default=nw=1:nk=1", str(path)],
+        capture_output=True, encoding="utf-8", errors="replace")
+    if result.returncode != 0:
+        return 0.0
+    try:
+        return float(result.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
+def _section_landed(path, section):
+    """True when a ranged download actually delivered the requested range.
+
+    yt-dlp can exit 0 after writing a stub: a live-derived replay with no
+    content length answers a sectioned request with one AAC packet, 23 ms of
+    audio, and no error. Trusting that file turns into a cut-time "source is
+    shorter than the requested range" failure, so the range is measured
+    against what actually landed instead of against the exit code.
+    """
+    asked = section[1] - section[0]
+    return _media_seconds(path) >= asked / 2
+
+
+def _is_playlist(url):
+    """True for an HLS manifest URL (a moving target, not a seekable file)."""
+    path = urlsplit(str(url)).path.lower()
+    return path.endswith(".m3u8") or "/hls_playlist/" in path
+
+
+def _fetch_range_with_ffmpeg(tool, node, fmt, urls, section, cache_dir, tag,
+                             referer):
+    """Fetch only ``section`` by seeking on the resolved media URL.
+
+    A stub from yt-dlp's own ranged download does not mean the CDN cannot
+    serve a range: resolving the stream URL with ``-g`` and letting ffmpeg
+    ``-ss`` to the second returns just those seconds in one request, so the
+    whole file is not pulled for a 12 s sample. Returns the file when the
+    range landed, else ``None``.
+    """
+    media_url = None
+    for url in urls:
+        cmd = [str(tool), "--no-warnings", "-f", fmt, "-g"]
+        if node is not None:
+            cmd += ["--js-runtimes", f"node:{node}"]
+        cmd.append(str(url))
+        found = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                               errors="replace")
+        lines = (found.stdout or "").strip().splitlines()
+        if found.returncode == 0 and lines:
+            media_url = lines[0].strip()
+            break
+    if not media_url:
+        return None
+    if _is_playlist(media_url):
+        # A playlist is not a file: ffmpeg's -ss on an HLS manifest counts
+        # from the current DVR window, not from the start of the broadcast, so
+        # the cut would be the right length from the wrong place. yt-dlp's own
+        # fragment-aware section download is the only thing that gets this
+        # right, and when it stubs, the whole file is the honest fallback.
+        return None
+    suffix = ".webm" if "webm" in media_url else ".m4a"
+    dst = Path(cache_dir) / f"{tag}{suffix}"
+    cmd = [wb.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y"]
+    if referer and media_url.startswith(("http://", "https://")):
+        cmd += ["-referer", referer]
+    cmd += ["-ss", f"{section[0]:g}", "-t", f"{section[1] - section[0]:g}",
+            "-i", media_url, "-vn", "-c", "copy", str(dst)]
+    cut = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                         errors="replace")
+    if cut.returncode == 0 and dst.is_file() and _section_landed(dst, section):
+        return dst
+    dst.unlink(missing_ok=True)
+    return None
 
 
 def wav_seconds(path):
