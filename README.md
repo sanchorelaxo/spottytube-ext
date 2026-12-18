@@ -40,7 +40,7 @@ instead. The widget shows a red dot when neither is possible.
      25 MB) and aubio (about 2 MB). The first time can take a few minutes.
      `uninstall-windows.cmd` removes it all again.
    - Linux: open a terminal in the folder and type `./install-linux.sh`.
-     [INSTALL.md](INSTALL.md) lists what to install first.
+     [INSTALL.md](docs/INSTALL.md) lists what to install first.
 3. Add the extension to Chrome or Brave: open `chrome://extensions`, turn on
    Developer mode, click Load unpacked and pick the `extension` folder.
 4. Open a video. A small SpottyTube panel appears; a green dot means it is
@@ -53,11 +53,11 @@ samples go through uncut with a warning. Turning off "Slice to auto-detected
 BPM" in the panel's settings hides it.
 
 Every step explained, and what to do when something goes wrong:
-[INSTALL.md](INSTALL.md).
+[INSTALL.md](docs/INSTALL.md).
 
 ## Install
 
-Novices: read [INSTALL.md](INSTALL.md), which walks through it step by step.
+Novices: read [INSTALL.md](docs/INSTALL.md), which walks through it step by step.
 
     cd ~/Documents/git/spottytube-ext
     ./install-linux.sh                          every Chrome, Brave or Chromium found
@@ -110,7 +110,7 @@ The Flatpak build shares the network namespace, so it reaches
 
 Windows 10 and 11 send samples over USB or to the SD card in a card reader.
 Step by step, and what differs from Linux: the Windows section of
-[INSTALL.md](INSTALL.md).
+[INSTALL.md](docs/INSTALL.md).
 
     install-windows.cmd                  programs, autostart at logon, start, browser steps
     install-windows.cmd --no-autostart   start now, but not at logon
@@ -481,7 +481,7 @@ if the source is audible there, the fault is the cut filters. This is how the
     installers/native_host.py      registers start_host.py with the browsers (both systems)
     uninstall-windows.cmd          Windows: stop the bridge, remove the autostart entry
     installers/find_python.cmd     finds Python 3.9+ for both Windows scripts
-    INSTALL.md                     step by step guide for a first install
+    docs/INSTALL.md                step by step guide for a first install
     tools/sample_tool.py           URL + range -> a slot on the instrument
     tools/beat_slice.py            aubio beat detection + ffmpeg beat re-slice (stdlib only)
     tools/settings.py              settings schema + store, read by bridge and tool

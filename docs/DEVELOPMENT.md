@@ -2,7 +2,7 @@
 
 How a send moves through the system, how the tape chain is ordered, the bridge
 HTTP API, and what each test module pins. Setup and everyday use live in
-[README.md](../README.md) and [INSTALL.md](../INSTALL.md).
+[README.md](../README.md) and [INSTALL.md](INSTALL.md).
 
 ## What a send actually does
 

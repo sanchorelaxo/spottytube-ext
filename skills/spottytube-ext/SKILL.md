@@ -406,7 +406,7 @@ bump is describing drift, not a decision.
   stderr when not. Pin the docs to the installer -- a test reads README and
   INSTALL.md and fails when either drops the package name or its install line.
 - **Docs layout**: README.md is the user front page and holds `## Settings`
-  (pinned by tests/test_settings.py); INSTALL.md is the step-by-step install
+  (pinned by tests/test_settings.py); docs/INSTALL.md is the step-by-step install
   guide; docs/WIDGET.md holds widget controls, site access and long sources;
   docs/DEVELOPMENT.md holds the send pipeline, slot order, bridge API and the
   test-module inventory. `test_install_deps.py` pins README.md and INSTALL.md.

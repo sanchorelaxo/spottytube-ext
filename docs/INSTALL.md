@@ -420,5 +420,5 @@ HKCU\Software\Microsoft\Windows\CurrentVersion\Run   the autostart entry
 ```
 
 The longer story, including the widget controls and site access
-([docs/WIDGET.md](docs/WIDGET.md)), the slot order and the bridge API
-([docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)), is in [README.md](README.md).
+([WIDGET.md](WIDGET.md)), the slot order and the bridge API
+([DEVELOPMENT.md](DEVELOPMENT.md)), is in [README.md](../README.md).

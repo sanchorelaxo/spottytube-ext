@@ -91,7 +91,7 @@ class InstallDepsCase(unittest.TestCase):
     def test_the_docs_name_aubio_and_how_to_get_it(self):
         """The installer only speaks when it runs; the docs are where a reader
         looks first, so both must carry the package name and its apt line."""
-        for doc in ("README.md", "INSTALL.md"):
+        for doc in ("README.md", "docs/INSTALL.md"):
             text = (ROOT / doc).read_text()
             self.assertIn("aubio", text, doc)
             self.assertIn("aubio-tools", text, doc)
