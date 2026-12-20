@@ -80,6 +80,22 @@ range. On success the last stdout line is `JOB_ID: <id>`.
   assert the two produced WAVs differ (sha256). Defaults to `resampler` swr vs
   soxr; point it at any other select / checkbox / number field with the knobs
   below.
+- test_live_e2e.mjs — live sampling on streams that are on the air right now:
+  finds one on YouTube's live tab and one on Rumble's live listing, samples a
+  range behind the aired edge (non-silent WAV, length matches the picked span),
+  then asks for a range past the edge and expects RangeNotBroadcast. No
+  browser or deck needed: it drives tools/sample_tool.py through
+  live_probe.py with delivery off. Opt-in, since it needs the network and
+  whatever happens to be live:
+
+      LIVE_E2E=1 node --test e2e/test_live_e2e.mjs
+
+  Without `LIVE_E2E=1` both cases skip. x.com has no public live listing, so it
+  is not discovered here.
+- live_probe.py — the Python driver behind test_live_e2e.mjs: `live <url>`
+  reports liveness and the aired edge using sample_tool's own playlist parser;
+  `sample <url> <start> <end> <cache>` calls
+  `sample_tool.build_sample(..., install=False)` and prints the result as JSON.
 
 ## e2e_settings_effect.mjs knobs (environment variables)
 

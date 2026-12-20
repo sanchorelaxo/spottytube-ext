@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Driver behind tests/test_live_e2e.mjs — live streams are transient, so the
+"""Driver behind e2e/test_live_e2e.mjs — live streams are transient, so the
 node test asks this script what is live right now and samples from it.
 
 Two verbs, each printing one JSON object on stdout:

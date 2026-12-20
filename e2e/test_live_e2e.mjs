@@ -3,7 +3,7 @@
 // A live stream cannot be pinned in a fixture: URLs die, media URLs expire and
 // the aired edge moves. So the test finds a stream the same way a person would
 // — on YouTube's live tab and Rumble's live listing — then drives
-// tools/sample_tool.py (through tests/live_probe.py, install off so no deck or
+// tools/sample_tool.py (through e2e/live_probe.py, install off so no deck or
 // card is touched) and checks the two halves of the live contract:
 //
 //   1. a range behind the edge samples into a non-silent WAV of the right
@@ -15,7 +15,7 @@
 //
 // Opt-in, because it needs the network and whatever happens to be live:
 //
-//     LIVE_E2E=1 node --test tests/test_live_e2e.mjs
+//     LIVE_E2E=1 node --test e2e/test_live_e2e.mjs
 
 import test from "node:test";
 import assert from "node:assert/strict";
