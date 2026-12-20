@@ -99,7 +99,7 @@ silence.
 
 ## Bridge API
 
-    GET  /health        {"ok":true,"version":"0.2.1","tool_present":true,"card":"/media/...","pending_jobs":0}
+    GET  /health        {"ok":true,"version":"0.2.2","tool_present":true,"card":"/media/...","pending_jobs":0}
     GET  /status        {"ok":true,"ready":true,"transport":"usb","usb":{...},"card":{...}}
     GET  /card          runs `sample_tool.py --check-card`
     GET  /cards         {"ok":true,"cards":[{"root","label","size_bytes","free_bytes",
