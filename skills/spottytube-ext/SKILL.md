@@ -261,6 +261,20 @@ bump is describing drift, not a decision.
 3. The default in the schema (tools/settings.py) -- check it last, and confirm
    the field's `choices` actually contain the value you want as the default.
 
+## Live broadcasts: sample segments by timestamp, wait in the widget
+
+A live HLS playlist cannot be ffmpeg-seeked: the seek counts from the live
+edge, burns the offset in real time and writes the wrong audio (767 s wall for
+a 41 s clip). The tool instead fetches the media playlist without
+`_HLS_skip=YES`, places every segment by `#EXT-X-PROGRAM-DATE-TIME` (never by
+summing `#EXTINF`, which drifts by 16 s), downloads only the covering segments
+and cuts the local copy by decoding (`-c:a pcm_s16le`; `-c copy` lands on a
+keyframe and can shift the clip). A range past the live edge fails at once
+with "requested range not yet broadcast" and never falls back to the whole
+file. `extension/content.js` owns the waiting: `liveEdge()` reads the player's
+seekable end and `awaitBroadcast(end)` sends only once the edge is 4 s past
+the range end. Full recipe in references/live-hls-sampling.md.
+
 ## Pitfalls
 
 - The extension pins the bridge URL in TWO places that must change together:

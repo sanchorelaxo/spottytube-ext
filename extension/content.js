@@ -223,6 +223,39 @@
     return el && isFinite(el.currentTime) ? el.currentTime : null;
   }
 
+  // A live player reports an open-ended duration, so it has no out-point to
+  // pick against: the furthest second it can show is its seekable edge, and
+  // that edge is the broadcast clock the sample range is picked in. A finished
+  // broadcast (or any ordinary video) has a finite duration and returns null.
+  // YouTube's and Rumble's DVR players are the exceptions: they report a
+  // finite duration that grows with the broadcast, so each site's own live
+  // marker is what says it is live.
+  function liveBadgeShown() {
+    const selectors = [".ytp-live-badge", ".video-header-live-info"];
+    if (typeof document === "undefined") return false;
+    for (const sel of selectors) {
+      const node = document.querySelector(sel);
+      if (!node) continue;
+      if (typeof getComputedStyle === "function") {
+        const st = getComputedStyle(node);
+        if (st && (st.display === "none" || st.visibility === "hidden")) continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function liveEdge() {
+    const el = findVideo();
+    if (!el) return null;
+    const open = !isFinite(el.duration) || el.duration <= 0;
+    if (!open && !liveBadgeShown()) return null;
+    const ranges = el.seekable;
+    if (!ranges || !ranges.length) return null;
+    const edge = ranges.end(ranges.length - 1);
+    return isFinite(edge) ? edge : null;
+  }
+
   // Real playback only: a paused or finished player is a stopped clock. The
   // countdown freezes while this is false and never picks an out-point then.
   function playerPlaying() {
@@ -1425,6 +1458,34 @@
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+  // The bridge refuses a range the broadcast has not aired yet, and waiting is
+  // the page's job: a player's live edge trails the encoder by a segment, so
+  // the range is sent only once the edge is a whole segment past its end.
+  // Nothing is asked of the bridge while the page waits.
+  const LIVE_MARGIN_SECONDS = 4;
+  const LIVE_STALL_MS = 90000;
+
+  async function awaitBroadcast(end) {
+    let lastEdge = null;
+    let movedAt = Date.now();
+    for (;;) {
+      if (!alive()) return false;
+      const edge = liveEdge();
+      if (edge === null) return true;      // not live any more: the tool decides
+      if (edge >= end + LIVE_MARGIN_SECONDS) return true;
+      const left = Math.max(1, Math.ceil(end + LIVE_MARGIN_SECONDS - edge));
+      setStatus(`waiting for the broadcast \u2014 ${fmt(end)} airs in ${left}s`, "busy");
+      if (lastEdge === null || edge > lastEdge + 0.05) {
+        lastEdge = edge;
+        movedAt = Date.now();
+      } else if (Date.now() - movedAt > LIVE_STALL_MS) {
+        setStatus("the live stream stopped advancing \u2014 that range has not been broadcast", "err");
+        return false;
+      }
+      await sleep(1000);
+    }
+  }
+
   function ask(message) {
     return new Promise((resolve) => {
       if (!alive()) {
@@ -1499,6 +1560,13 @@
 
     ui.busy = true;
     render();
+    setStatus("sending to bridge\u2026", "busy");
+
+    if (!awaitBroadcast(s.end)) {
+      ui.busy = false;
+      render();
+      return;
+    }
     setStatus("sending to bridge\u2026", "busy");
 
     const reply = await ask({

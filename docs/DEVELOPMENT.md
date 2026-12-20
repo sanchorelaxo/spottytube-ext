@@ -241,7 +241,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   scan that walked nothing fails instead of passing forever, plus a tree
   walk that fails on `package.json`, `node_modules/` or a `jsdom` reference
   so the node harness stays plain `node --test`.
-- `tests/test_sample_tool.py` — 171 tests: time parsing, generic source ids,
+- `tests/test_sample_tool.py` — 189 tests: time parsing, generic source ids,
   transport choice, and placement on the tape chain against a real directory
   tree (bump cascades across tapes, append finds the first free slot, only a
   full Y/6 archives to the card root, read-back check, partial tapes), plus
@@ -259,7 +259,12 @@ both suites on Ubuntu and on Windows for every push and pull request.
   clamp at zero, the offset the cut is measured from, two ranges never sharing
   one cached file, and a downloader that refuses sections still building the
   sample with the whole-file warning on the result, alone and alongside a beat
-  warning.
+  warning. The live-HLS path is driven against a local HTTP server serving a
+  manifest whose `#EXT-X-PROGRAM-DATE-TIME` jumps in wall-clock time the
+  `#EXTINF` durations do not explain, so a clip that counts segments instead
+  of reading timestamps lands on the wrong audio; segment fetches fail and
+  retry before succeeding, and a range past the live edge fails at once with
+  "requested range not yet broadcast".
 - `tests/test_sk_usb.py` — 19 tests: the USB transfer protocol on the host side
   against a fake serial port that speaks the deck's framed protocol and can
   drop a reply or answer with an error status. A read whose reply was lost,
@@ -349,10 +354,13 @@ both suites on Ubuntu and on Windows for every push and pull request.
   labels bound to controls, a select with no stored value falling back to the
   schema's `default`, collapsible sections, an expanded group scrolling
   with the scrollbar hidden, pinned footer, viewport clamp, hidden fields
-  left out), the restart flow (worker posts `/restart`, waits for health,
-  re-syncs), the card list (the shipped `renderCards` offers Use or Set up
-  per row, and `syncCards` offers a folder only when nothing else can take a
-  sample) and the toolbar popup (one storage key for the show switch,
+  left out), the live-stream wait (`liveEdge` reads a live player's seekable
+  edge, `awaitBroadcast` holds the send until that edge is a whole segment
+  past the range end, and a range already aired is sent at once), the restart
+  flow (worker posts `/restart`, waits for health, re-syncs), the card list
+  (the shipped `renderCards` offers Use or Set up per row, and `syncCards`
+  offers a folder only when nothing else can take a sample) and the toolbar
+  popup (one storage key for the show switch,
   `/stop`, Start through the registered helper or the steps by hand when it
   is missing, no bridge text through `innerHTML`, and the one-click site grant:
   the tab URL reduced to its origin pattern, granted only when the popup does

@@ -63,9 +63,12 @@ import subprocess
 import sys
 import sysconfig
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -726,13 +729,24 @@ def ensure_source(url, cache_dir, source=None, download_format=None, span=None,
         if ask_referer and referer:
             cmd += ["--referer", referer]
         cmd.append(str(target_url))
-        return subprocess.run(cmd, capture_output=True, encoding="utf-8",
-                              errors="replace")
+        try:
+            return subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                                  errors="replace",
+                                  timeout=SECTION_DOWNLOAD_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(
+                cmd, 124, "",
+                f"downloader timed out after {SECTION_DOWNLOAD_TIMEOUT}s")
 
     # The page first, the player's own media URL only if the page will not
     # extract. Both are asked for a range before either is asked for the whole
     # file: a full download is the last resort, never the second step.
     urls = [page] if not media or str(media) == page else [page, str(media)]
+    live, broadcast_start = _live_probe(tool, node, urls)
+    if request is not None and live:
+        direct = _sample_live(tool, node, fmt, urls, request, cache_dir, tag,
+                              referer, broadcast_start=broadcast_start)
+        return Download(direct, sid, request[0], False)
     last = None
     stub = False
     for section in ([request] if request is not None else []) + [None]:
@@ -807,6 +821,323 @@ def _is_playlist(url):
     return path.endswith(".m3u8") or "/hls_playlist/" in path
 
 
+SECTION_DOWNLOAD_TIMEOUT = 300
+MEDIA_RESOLVE_TIMEOUT = 60
+LIVE_PROBE_TIMEOUT = 60
+HLS_REQUEST_TIMEOUT = 20
+HLS_RETRIES = 3
+
+
+class RangeNotBroadcast(ValueError):
+    """The stream has not aired the requested range yet.
+
+    The contract is the caller's: a live range is only sampled once it has
+    aired, and the UI is the side that picks such a range and waits for it.
+    The tool never stalls a job until a live stream catches up.
+    """
+
+
+@dataclass
+class LiveSegment:
+    """One HLS segment of a live playlist, placed on the broadcast clock."""
+
+    url: str
+    start: float
+    duration: float
+
+
+def full_playlist_url(url):
+    """``url`` without the ``_HLS_skip`` hint, which truncates the manifest.
+
+    The widget's player is fed a manifest carrying ``_HLS_skip=YES``. That
+    manifest lists the live edge as its first segment (``SKIPPED-SEGMENTS``),
+    so history cannot be read or placed from it.
+    """
+    parts = urlsplit(str(url))
+    query = [(key, value) for key, value in parse_qsl(parts.query,
+                                                      keep_blank_values=True)
+             if key != "_HLS_skip"]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path,
+                       urlencode(query), parts.fragment))
+
+
+def _parse_stamp(text):
+    text = text.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    stamp = datetime.fromisoformat(text)
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp
+
+
+def parse_live_playlist(text, base_url, broadcast_start=None):
+    """Segments of an HLS playlist with their banked broadcast second.
+
+    Position comes from ``#EXT-X-PROGRAM-DATE-TIME``, not from summing
+    ``#EXTINF``: on the x.com replay the summed durations drift +16.3 s from
+    the timestamps, so counting segments picks the wrong audio. A segment
+    without its own stamp starts where the previous one ended.
+
+    What second zero *is* differs per site, and the browser's player is the
+    reference: it counts the broadcast from its start, not from the first
+    segment a playlist happens to list. Three cases:
+
+    * a broadcast start is known (yt-dlp's ``release_timestamp``): every
+      stamp is placed at its wall-clock distance from that start. YouTube's
+      DVR window opens at media sequence 333 and its first stamp is 1674.277 s
+      in, while 333 x 5 s says 1665 s, so the sequence clock is 9.3 s early;
+    * no start is known and the playlist opens at the broadcast itself
+      (``#EXT-X-MEDIA-SEQUENCE`` 0 or 1, as Rumble's whole-broadcast window
+      does): the first listed segment is second 0, not sequence x duration;
+    * otherwise the window starts at media sequence x segment duration.
+
+    Between two stamps the EXTINF durations only shape the grid if they agree
+    with the wall clock (within 10 per cent); when they disagree the stamp
+    re-anchors the grid, which is what a discontinuity or dropped segments look
+    like. When they agree the interval is scaled so the next stamp lands
+    exactly on its wall-clock second, because sites like Rumble round EXTINF to
+    0.01 s and 32 segments of that add up to seconds of drift.
+    """
+    lines = [raw.strip() for raw in text.splitlines()]
+    sequences = [line.split(":", 1)[1].strip() for line in lines
+                 if line.startswith("#EXT-X-MEDIA-SEQUENCE:")]
+    control = [line.split(":", 1)[1].strip() for line in lines
+               if line.startswith("#EXT-X-TARGETDURATION:")]
+    try:
+        media_sequence = int(sequences[0]) if sequences else 0
+    except ValueError:
+        media_sequence = 0
+
+    entries = []
+    pending_stamp = None
+    pending_duration = None
+    for line in lines:
+        if not line:
+            continue
+        if line.startswith("#EXT-X-PROGRAM-DATE-TIME:"):
+            try:
+                pending_stamp = _parse_stamp(line.split(":", 1)[1])
+            except ValueError:
+                pending_stamp = None
+            continue
+        if line.startswith("#EXTINF:"):
+            value = line.split(":", 1)[1].split(",", 1)[0]
+            try:
+                pending_duration = max(float(value), 0.0)
+            except ValueError:
+                pending_duration = None
+            continue
+        if line.startswith("#"):
+            continue
+        entries.append((urljoin(base_url, line), pending_duration or 0.0,
+                        pending_stamp))
+        pending_stamp = None
+        pending_duration = None
+    if not entries:
+        return []
+
+    durations = [entry[1] for entry in entries]
+    # The segment duration is the one the segments really have: Rumble
+    # declares TARGETDURATION 4 while every segment is 2 s.
+    step = next((duration for duration in durations if duration > 0), 0.0)
+    if step == 0.0:
+        try:
+            step = float(control[0]) if control else 0.0
+        except ValueError:
+            step = 0.0
+    opens_at_start = media_sequence <= 1
+    window_offset = 0.0 if opens_at_start else media_sequence * step
+
+    marks = [(index, entry[2]) for index, entry in enumerate(entries)
+             if entry[2] is not None]
+    if marks and broadcast_start is not None:
+        placed = [stamp.timestamp() - broadcast_start for _, stamp in marks]
+    elif marks:
+        first = marks[0][1]
+        placed = [window_offset + (stamp - first).total_seconds()
+                  for _, stamp in marks]
+
+    starts = [0.0] * len(entries)
+    if not marks:
+        position = window_offset
+        for index, duration in enumerate(durations):
+            starts[index] = position
+            position += duration
+        return [LiveSegment(entries[i][0], starts[i], durations[i])
+                for i in range(len(entries))]
+
+    scale = None
+    for pair in range(len(marks) - 1):
+        (begin, _), (end, _) = marks[pair], marks[pair + 1]
+        span = sum(durations[begin:end])
+        delta = placed[pair + 1] - placed[pair]
+        rate = delta / span if span > 0 else 0.0
+        if not 0.9 <= rate <= 1.1:
+            rate = 1.0
+        scale = rate
+        position = placed[pair]
+        for index in range(begin, end):
+            starts[index] = position
+            position += durations[index] * rate
+        starts[end] = placed[pair + 1]
+    first_index, last_index = marks[0][0], marks[-1][0]
+    starts[first_index] = placed[0]
+    for index in range(first_index - 1, -1, -1):
+        starts[index] = max(0.0, starts[index + 1] - durations[index])
+    starts[last_index] = placed[-1]
+    tail = 1.0 if scale is None else scale
+    for index in range(last_index + 1, len(entries)):
+        starts[index] = starts[index - 1] + durations[index - 1] * tail
+    return [LiveSegment(entries[i][0], starts[i], durations[i])
+            for i in range(len(entries))]
+
+
+def locate_live_range(segments, start, end):
+    """Segments overlapping ``[start, end)``; refuses a range not aired yet."""
+    if not segments:
+        raise RuntimeError("the live playlist lists no segments")
+    edge = max(segment.start + segment.duration for segment in segments)
+    if end > edge + 0.01:
+        raise RangeNotBroadcast(
+            f"requested range not yet broadcast: asked for {start:g}-{end:g}s "
+            f"but the stream has aired {edge:.1f}s")
+    chosen = [segment for segment in segments
+              if segment.start < end and segment.start + segment.duration > start]
+    if not chosen:
+        raise RuntimeError(
+            f"the live playlist does not cover {start:g}-{end:g}s")
+    return chosen
+
+
+def _http_get(url, referer, timeout=HLS_REQUEST_TIMEOUT):
+    headers = {
+        "User-Agent": ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"),
+        "Accept": "*/*",
+    }
+    if referer:
+        headers["Referer"] = referer
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read()
+
+
+def _http_get_retry(url, referer):
+    last = None
+    for attempt in range(1, HLS_RETRIES + 1):
+        try:
+            return _http_get(url, referer)
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+            last = error
+            if attempt < HLS_RETRIES:
+                time.sleep(0.2 * attempt)
+    raise RuntimeError(f"{url.rsplit('/', 1)[-1]} failed: {last}")
+
+
+def _live_probe(tool, node, urls):
+    """``(is_live, broadcast_start)`` as the downloader reports them.
+
+    ``broadcast_start`` is seconds since the epoch, or ``None`` when the site
+    does not publish one. It is what the browser's player counts its timeline
+    from, so it anchors the live segments on the player's clock.
+    """
+    for url in urls:
+        cmd = [str(tool), "--no-warnings", "--skip-download", "--simulate",
+               "--print", "%(is_live)s %(release_timestamp)s"]
+        if node is not None:
+            cmd += ["--js-runtimes", f"node:{node}"]
+        cmd.append(str(url))
+        try:
+            found = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                                   errors="replace", timeout=LIVE_PROBE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            continue
+        lines = (found.stdout or "").strip().splitlines()
+        if found.returncode == 0 and lines:
+            fields = lines[-1].split()
+            live = fields and fields[0].strip().lower() == "true"
+            start = None
+            if len(fields) > 1 and fields[1] not in ("NA", "None"):
+                try:
+                    start = float(fields[1])
+                except ValueError:
+                    start = None
+            return bool(live), start
+    return False, None
+
+
+def _sample_live(tool, node, fmt, urls, section, cache_dir, tag, referer,
+                 broadcast_start=None):
+    """Fetch ``section`` from a live HLS playlist by downloading its segments.
+
+    No ffmpeg seek and no yt-dlp section download: on a live manifest ffmpeg
+    cannot seek, so it waits out the offset at the live edge and hands back
+    the wrong part of the broadcast. Segments are addressed by their
+    program-date-time instead, then cut locally where seeking is safe.
+    """
+    media_url = _resolve_media_url(tool, node, fmt, urls)
+    if not media_url or not _is_playlist(media_url):
+        raise RuntimeError(
+            "live stream: the resolved URL is not an HLS playlist, so the "
+            "range cannot be sampled without downloading the whole stream")
+    media_url = full_playlist_url(media_url)
+    text = _http_get_retry(media_url, referer).decode("utf-8", "replace")
+    segments = parse_live_playlist(text, media_url, broadcast_start=broadcast_start)
+    chosen = locate_live_range(segments, section[0], section[1])
+
+    joined = Path(cache_dir) / f"{tag}.concat.ts"
+    dst = Path(cache_dir) / f"{tag}.wav"
+    try:
+        with open(joined, "wb") as out:
+            for segment in chosen:
+                out.write(_http_get_retry(segment.url, referer))
+        lead = max(0.0, section[0] - chosen[0].start)
+        duration = section[1] - section[0]
+        # Decoded, not stream-copied: a copy seeks to the nearest keyframe,
+        # which on 2 s segments moves the clip up to a second off the second
+        # that was asked for. The cut is what gives the sample its position.
+        cut = subprocess.run(
+            [wb.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+             "-ss", f"{lead:g}", "-t", f"{duration:g}", "-i", str(joined),
+             "-vn", "-c:a", "pcm_s16le", str(dst)],
+            capture_output=True, encoding="utf-8", errors="replace",
+            timeout=SECTION_DOWNLOAD_TIMEOUT)
+        if cut.returncode != 0 or not dst.is_file():
+            raise RuntimeError(
+                f"live stream: cutting the fetched segments failed: "
+                f"{cut.stderr.strip() or 'ffmpeg returned no output'}")
+        if not _section_landed(dst, section):
+            raise RuntimeError(
+                "live stream: the fetched segments did not cover "
+                f"{section[0]:g}-{section[1]:g}s")
+        return dst
+    finally:
+        joined.unlink(missing_ok=True)
+        if not dst.is_file():
+            dst.unlink(missing_ok=True)
+
+
+def _resolve_media_url(tool, node, fmt, urls):
+    """The media URL the downloader resolves for the first working address."""
+    for url in urls:
+        cmd = [str(tool), "--no-warnings", "-f", fmt, "-g"]
+        if node is not None:
+            cmd += ["--js-runtimes", f"node:{node}"]
+        cmd.append(str(url))
+        try:
+            found = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                                   errors="replace", timeout=MEDIA_RESOLVE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            continue
+        lines = (found.stdout or "").strip().splitlines()
+        if found.returncode == 0 and lines:
+            return lines[0].strip()
+    return None
+
+
 def _fetch_range_with_ffmpeg(tool, node, fmt, urls, section, cache_dir, tag,
                              referer):
     """Fetch only ``section`` by seeking on the resolved media URL.
@@ -817,18 +1148,7 @@ def _fetch_range_with_ffmpeg(tool, node, fmt, urls, section, cache_dir, tag,
     whole file is not pulled for a 12 s sample. Returns the file when the
     range landed, else ``None``.
     """
-    media_url = None
-    for url in urls:
-        cmd = [str(tool), "--no-warnings", "-f", fmt, "-g"]
-        if node is not None:
-            cmd += ["--js-runtimes", f"node:{node}"]
-        cmd.append(str(url))
-        found = subprocess.run(cmd, capture_output=True, encoding="utf-8",
-                               errors="replace")
-        lines = (found.stdout or "").strip().splitlines()
-        if found.returncode == 0 and lines:
-            media_url = lines[0].strip()
-            break
+    media_url = _resolve_media_url(tool, node, fmt, urls)
     if not media_url:
         return None
     if _is_playlist(media_url):

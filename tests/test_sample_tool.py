@@ -11,6 +11,7 @@ Run: python3 -m unittest tests.test_sample_tool -v
 
 import contextlib
 import hashlib
+import http.server
 import importlib.util
 import json
 import math
@@ -23,6 +24,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -662,6 +664,9 @@ class TestRangedBuild(CardFixture):
             "here = pathlib.Path(__file__).parent\n"
             "if '--version' in args:\n"
             "    print('9999.01.01')\n"
+            "    sys.exit(0)\n"
+            "if '--simulate' in args:\n"
+            "    print('False')\n"
             "    sys.exit(0)\n"
             "if '--download-sections' in args and (here / 'refuse').exists():\n"
             "    print('ERROR: This format does not support sections',"
@@ -2409,6 +2414,9 @@ class TestDownloadSelector(unittest.TestCase):
             "if '--version' in args:\n"
             "    print('9999.01.01')\n"
             "    sys.exit(0)\n"
+            "if '--simulate' in args:\n"
+            "    print('False')\n"
+            "    sys.exit(0)\n"
             "out = pathlib.Path(args[args.index('-o') + 1]"
             ".replace('%(ext)s', 'mp4'))\n"
             "out.write_bytes(b'RIFF0000WAVE')\n"
@@ -2490,6 +2498,9 @@ class TestRangedDownload(unittest.TestCase):
             "here = pathlib.Path(__file__).parent\n"
             "if '--version' in args:\n"
             "    print('9999.01.01')\n"
+            "    sys.exit(0)\n"
+            "if '--simulate' in args:\n"
+            "    print('False')\n"
             "    sys.exit(0)\n"
             "runs = here / 'runs.json'\n"
             "runs.write_text((runs.read_text() if runs.exists() else '')\n"
@@ -2686,6 +2697,9 @@ class TestPageThenMedia(unittest.TestCase):
             "if '--version' in args:\n"
             "    print('9999.01.01')\n"
             "    sys.exit(0)\n"
+            "if '--simulate' in args:\n"
+            "    print('False')\n"
+            "    sys.exit(0)\n"
             "runs = here / 'runs.json'\n"
             "runs.write_text((runs.read_text() if runs.exists() else '')\n"
             " + ' '.join(args) + '\\n')\n"
@@ -2784,6 +2798,360 @@ class TestPageThenMedia(unittest.TestCase):
             self.download(media=self.MEDIA)
         self.assertIn("410", str(caught.exception))
         self.assertNotIn("Unable to extract", str(caught.exception))
+
+
+class TestLivePlaylistPosition(unittest.TestCase):
+    """A live manifest is read by its timestamps, not by counting segments.
+
+    Measured on an x.com live replay: the summed EXTINF durations drift up to
+    +16.3 s from the #EXT-X-PROGRAM-DATE-TIME of the same segments, so any
+    index computed by adding durations lands on the wrong audio.
+    """
+
+    BASE = "https://cdn.example.net/live/index.m3u8?tok=1"
+
+    def playlist(self):
+        lines = ["#EXT-X-VERSION:6", "#EXT-X-MEDIA-SEQUENCE:0",
+                 "#EXT-X-PROGRAM-DATE-TIME:2026-12-20T18:00:00.000Z"]
+        for i in range(8):
+            if i == 4:
+                # A jump in wall-clock time the durations do not explain.
+                lines.append("#EXT-X-PROGRAM-DATE-TIME:2026-12-20T18:00:16.000Z")
+            lines.append("#EXTINF:2.000,")
+            lines.append(f"seg{i}.ts")
+        return "\n".join(lines) + "\n"
+
+    def test_segments_carry_their_broadcast_second(self):
+        segs = sample_tool.parse_live_playlist(self.playlist(), self.BASE)
+        self.assertEqual(len(segs), 8)
+        self.assertEqual(segs[3].start, 6.0)
+        # Segment 4 is stamped 16 s into the broadcast, not 8 s.
+        self.assertEqual(segs[4].start, 16.0)
+        self.assertEqual(segs[4].url, "https://cdn.example.net/live/seg4.ts")
+
+    def test_the_range_is_located_by_broadcast_second(self):
+        segs = sample_tool.parse_live_playlist(self.playlist(), self.BASE)
+        chosen = sample_tool.locate_live_range(segs, 17.0, 19.0)
+        self.assertEqual([s.url.rsplit("/", 1)[-1] for s in chosen],
+                         ["seg4.ts", "seg5.ts"])
+
+    def test_a_range_past_the_live_edge_is_refused(self):
+        segs = sample_tool.parse_live_playlist(self.playlist(), self.BASE)
+        with self.assertRaises(sample_tool.RangeNotBroadcast) as caught:
+            sample_tool.locate_live_range(segs, 26.0, 28.0)
+        self.assertIn("requested range not yet broadcast",
+                      str(caught.exception))
+
+    def dvr_playlist(self):
+        # YouTube's live HLS is a one-hour window whose first segment is not
+        # segment 0 of the broadcast: MEDIA-SEQUENCE:199 at 5 s a segment
+        # means the window opens 995 s into the stream, and the player's
+        # clock still counts from zero.
+        lines = ["#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:5",
+                 "#EXT-X-MEDIA-SEQUENCE:199",
+                 "#EXT-X-PROGRAM-DATE-TIME:2026-12-20T19:13:25.277+00:00"]
+        for i in range(4):
+            lines += ["#EXTINF:5.0,", f"seg{i}.ts"]
+        return "\n".join(lines) + "\n"
+
+    def test_a_dvr_window_keeps_the_media_sequence_offset(self):
+        segs = sample_tool.parse_live_playlist(self.dvr_playlist(), self.BASE)
+        self.assertEqual([s.start for s in segs], [995.0, 1000.0, 1005.0, 1010.0])
+
+    def test_a_range_is_placed_on_the_broadcast_clock(self):
+        segs = sample_tool.parse_live_playlist(self.dvr_playlist(), self.BASE)
+        chosen = sample_tool.locate_live_range(segs, 1001.0, 1006.0)
+        self.assertEqual([s.url.rsplit("/", 1)[-1] for s in chosen],
+                         ["seg1.ts", "seg2.ts"])
+        with self.assertRaises(sample_tool.RangeNotBroadcast) as caught:
+            sample_tool.locate_live_range(segs, 1016.0, 1021.0)
+        self.assertIn("aired 1015.0s", str(caught.exception))
+
+    def test_the_skip_hint_is_dropped_from_a_manifest_url(self):
+        # The widget's URL carries _HLS_skip=YES: that manifest lists the live
+        # edge as its first segment, so it cannot be sampled from history.
+        url = ("https://cdn.example.net/live/index.m3u8"
+               "?ladder=la1&type=live&_HLS_skip=YES")
+        self.assertEqual(sample_tool.full_playlist_url(url),
+                         "https://cdn.example.net/live/index.m3u8"
+                         "?ladder=la1&type=live")
+
+    def youtube_playlist(self):
+        # Measured on the 2026-12-20 YouTube live broadcast: the window opens at
+        # media sequence 333, its first stamp is 1674.277 s after the broadcast
+        # started (18:56:56Z), and segment 8 carries a second stamp after a
+        # #EXT-X-DISCONTINUITY that jumps 45.143 s over 8 x 5 s of EXTINF.
+        lines = ["#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:5",
+                 "#EXT-X-MEDIA-SEQUENCE:333",
+                 "#EXT-X-PROGRAM-DATE-TIME:2026-12-20T19:24:50.277+00:00"]
+        for i in range(12):
+            if i == 8:
+                lines.append("#EXT-X-DISCONTINUITY")
+                lines.append("#EXT-X-PROGRAM-DATE-TIME:2026-12-20T19:25:35.420+00:00")
+            lines += ["#EXTINF:5.0,", f"seg{i}.ts"]
+        return "\n".join(lines) + "\n"
+
+    def test_a_stamped_window_is_placed_by_the_broadcast_start(self):
+        # The sequence clock (333 x 5 s = 1665 s) puts this window 9.3 s early:
+        # the wall clock the extractor reports as the broadcast start is what
+        # the player's own timeline counts from.
+        broadcast_start = datetime(2026, 12, 20, 18, 56, 56,
+                                   tzinfo=timezone.utc).timestamp()
+        segs = sample_tool.parse_live_playlist(
+            self.youtube_playlist(), self.BASE, broadcast_start=broadcast_start)
+        self.assertAlmostEqual(segs[0].start, 1674.277, places=3)
+        self.assertAlmostEqual(segs[1].start, 1679.277, places=3)
+
+    def test_a_stamp_after_a_discontinuity_reanchors_the_window(self):
+        broadcast_start = datetime(2026, 12, 20, 18, 56, 56,
+                                   tzinfo=timezone.utc).timestamp()
+        segs = sample_tool.parse_live_playlist(
+            self.youtube_playlist(), self.BASE, broadcast_start=broadcast_start)
+        # The stamp wins over the summed EXTINFs, and the segments after it
+        # continue from the stamp rather than from the old grid.
+        self.assertAlmostEqual(segs[8].start, 1719.42, places=3)
+        self.assertAlmostEqual(segs[9].start, 1724.42, places=3)
+
+    def test_a_whole_broadcast_window_starts_at_second_zero(self):
+        # Rumble: MEDIA-SEQUENCE is 1 because its DVR window is the whole
+        # broadcast, so the first listed segment is second 0 of the player's
+        # timeline, not 1 x TARGETDURATION (4 s) or 1 x EXTINF (2 s).
+        lines = ["#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:4",
+                 "#EXT-X-MEDIA-SEQUENCE:1",
+                 "#EXT-X-PROGRAM-DATE-TIME:2026-12-20T18:00:00.000Z"]
+        for i in range(4):
+            lines += ["#EXTINF:2.0,", f"seg{i}.ts"]
+        segs = sample_tool.parse_live_playlist("\n".join(lines) + "\n",
+                                               self.BASE)
+        self.assertEqual([s.start for s in segs], [0.0, 2.0, 4.0, 6.0])
+
+    def test_rounding_drift_between_stamps_is_spread_over_the_interval(self):
+        # Rumble stamps every 32 segments and its EXTINFs are rounded to 0.01 s:
+        # 8 x 2 s of EXTINF can cover 8.4 s of wall clock. The interval is
+        # scaled so the next stamp lands exactly where it says it does.
+        lines = ["#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:4",
+                 "#EXT-X-MEDIA-SEQUENCE:1",
+                 "#EXT-X-PROGRAM-DATE-TIME:2026-12-20T18:00:00.000Z"]
+        for i in range(8):
+            if i == 4:
+                lines.append("#EXT-X-PROGRAM-DATE-TIME:2026-12-20T18:00:08.400Z")
+            lines += ["#EXTINF:2.0,", f"seg{i}.ts"]
+        segs = sample_tool.parse_live_playlist("\n".join(lines) + "\n",
+                                               self.BASE)
+        for got, want in zip([s.start for s in segs],
+                             [0.0, 2.1, 4.2, 6.3, 8.4, 10.5, 12.6, 14.7]):
+            self.assertAlmostEqual(got, want, places=3)
+
+
+class TestLiveHlsSampling(unittest.TestCase):
+    """A live stream is sampled by fetching its segments, never by a seek.
+
+    Reproduces the 767 s job: yt-dlp --download-sections on a live HLS
+    manifest made ffmpeg wait out the requested offset at the live edge and
+    deliver the broadcast 12 minutes late. Every segment here is a distinct
+    tone, so the tests assert the *content* of the clip, not just its length.
+    """
+
+    SEGMENTS = 12
+    SECONDS = 2.0
+    RATE = 8000
+
+    def tone(self, index):
+        return 300 + 100 * index
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="spotty-live-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.settings_file = self.root / "settings.json"
+        self.settings_file.write_text(json.dumps({"slice_to_beat": False}))
+        env = mock.patch.dict(os.environ, {
+            "SPOTTYTUBE_SETTINGS": str(self.settings_file)})
+        env.start()
+        self.addCleanup(env.stop)
+
+        media = self.root / "media"
+        media.mkdir()
+        ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+        for i in range(self.SEGMENTS):
+            subprocess.run(
+                [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                 "-f", "lavfi", "-i",
+                 f"sine=frequency={self.tone(i)}:sample_rate={self.RATE}",
+                 "-t", f"{self.SECONDS:g}", "-c:a", "aac", "-b:a", "64k",
+                 "-f", "mpegts", str(media / f"seg{i}.ts")], check=True)
+        self.media = media
+        self.requests = []
+        self.flaky = {}
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                test.requests.append(self.path)
+                clean = self.path.split("?", 1)[0]
+                if clean.startswith("/seg") and clean.endswith(".ts"):
+                    name = clean.rsplit("/", 1)[-1]
+                    left = test.flaky.get(name, 0)
+                    if left:
+                        test.flaky[name] = left - 1
+                        self.send_error(503)
+                        return
+                    if not (media / name).exists():
+                        self.send_error(404)
+                        return
+                    body = (media / name).read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path.startswith("/live.m3u8"):
+                    lines = ["#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:4",
+                             "#EXT-X-MEDIA-SEQUENCE:0",
+                             "#EXT-X-PROGRAM-DATE-TIME:2026-12-20T18:00:00.000Z"]
+                    for i in range(test.SEGMENTS):
+                        lines.append(f"#EXTINF:{test.SECONDS:.3f},")
+                        lines.append(f"seg{i}.ts?type=event")
+                    body = ("\n".join(lines) + "\n").encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type",
+                                     "application/vnd.apple.mpegurl")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_error(404)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever,
+                         daemon=True).start()
+        self.port = self.server.server_address[1]
+
+        bindir = self.root / "fakebin"
+        bindir.mkdir()
+        self.log = bindir / "runs.json"
+        self.start_file = bindir / "start.txt"
+        self.set_broadcast_start(datetime(2026, 12, 20, 18, 0, 0,
+                                          tzinfo=timezone.utc).timestamp())
+        playlist_url = f"http://127.0.0.1:{self.port}/live.m3u8?type=live"
+        fakebin.write(bindir, "yt-dlp", (
+            "import pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "here = pathlib.Path(__file__).parent\n"
+            "if '--version' in args:\n"
+            "    print('9999.01.01')\n"
+            "    sys.exit(0)\n"
+            "if '--simulate' in args:\n"
+            "    starts = here / 'start.txt'\n"
+            "    print('True ' + (starts.read_text().strip()\n"
+            "                     if starts.exists() else 'NA'))\n"
+            "    sys.exit(0)\n"
+            "runs = here / 'runs.json'\n"
+            "runs.write_text((runs.read_text() if runs.exists() else '')\n"
+            " + ' '.join(args) + '\\n')\n"
+            "if '-g' in args:\n"
+            f"    print({playlist_url!r})\n"
+            "    sys.exit(0)\n"
+            "print('ERROR: live stream must not be downloaded by section',\n"
+            " file=sys.stderr)\n"
+            "sys.exit(3)\n"
+        ))
+        path = mock.patch.dict(os.environ, {
+            "PATH": bindir.as_posix() + os.pathsep + os.environ["PATH"]})
+        path.start()
+        self.addCleanup(path.stop)
+        self.url = "https://page.example.com/watch/live"
+        self.cache = self.root / "cache"
+
+    def download(self, span):
+        return sample_tool.ensure_source(self.url, self.cache, span=span)
+
+    def set_broadcast_start(self, epoch):
+        self.start_file.write_text(f"{epoch:.3f}\n")
+
+    def runs(self):
+        return [line.split() for line in self.log.read_text().splitlines()]
+
+    def dominant(self, wav_path, at):
+        """Frequency with the most energy in the 0.5 s starting at ``at``."""
+        raw = subprocess.run(
+            [wb_ffmpeg(), "-hide_banner", "-loglevel", "error",
+             "-ss", f"{at:g}", "-t", "0.5", "-i", str(wav_path),
+             "-ac", "1", "-ar", str(self.RATE), "-f", "s16le", "-"],
+            capture_output=True, check=True).stdout
+        samples = struct.unpack(f"<{len(raw) // 2}h", raw)
+        best, best_freq = 0.0, None
+        for freq in [self.tone(i) for i in range(self.SEGMENTS)]:
+            re = im = 0.0
+            step = 2 * math.pi * freq / self.RATE
+            for n, value in enumerate(samples):
+                re += value * math.cos(step * n)
+                im -= value * math.sin(step * n)
+            power = re * re + im * im
+            if power > best:
+                best, best_freq = power, freq
+        return best_freq
+
+    def test_the_clip_holds_the_audio_of_the_requested_second(self):
+        got = self.download(span=(5.0, 7.0))
+        self.assertEqual(got.offset, 4.0)
+        self.assertFalse(got.fallback)
+        clip = self.root / "clip.wav"
+        sample_tool.extract_segment(got.path, clip, start=1.0, seconds=2.0)
+        # 5.5 s into the broadcast is segment 2; 6.5 s is segment 3.
+        self.assertEqual(self.dominant(clip, 0.25), self.tone(2))
+        self.assertEqual(self.dominant(clip, 1.25), self.tone(3))
+        self.assertFalse(any("--download-sections" in run
+                             for run in self.runs()))
+        fetched = [p for p in self.requests if p.startswith("/seg")]
+        self.assertTrue(fetched)
+        self.assertFalse(any(p.startswith("/seg0") for p in fetched))
+
+    def test_the_broadcast_start_places_the_range_on_the_players_clock(self):
+        # A stream can begin before its first segment is stamped, and the
+        # browser's player counts the broadcast from that start, not from the
+        # first segment. With the start 10 s earlier, a range at 15-19 s means
+        # segments 2 and 3, not segments 7 and 8.
+        self.set_broadcast_start(
+            datetime(2026, 12, 20, 17, 59, 50, tzinfo=timezone.utc).timestamp())
+        got = self.download(span=(15.0, 19.0))
+        self.assertEqual(got.offset, 14.0)
+        fetched = [p for p in self.requests if p.startswith("/seg")]
+        self.assertTrue(any(p.startswith("/seg2") for p in fetched))
+        self.assertFalse(any(p.startswith("/seg7") for p in fetched))
+        clip = self.root / "clip.wav"
+        sample_tool.extract_segment(got.path, clip, start=2.25, seconds=1.0)
+        self.assertEqual(self.dominant(clip, 0.25), self.tone(3))
+
+    def test_a_range_past_the_live_edge_fails_fast(self):
+        with self.assertRaises(sample_tool.RangeNotBroadcast) as caught:
+            self.download(span=(25.0, 27.0))
+        self.assertIn("requested range not yet broadcast",
+                      str(caught.exception))
+        self.assertFalse([p for p in self.requests if p.startswith("/seg")])
+        self.assertFalse(any("--download-sections" in run
+                             for run in self.runs()))
+
+    def test_a_flaky_segment_is_retried(self):
+        self.flaky["seg2.ts"] = 2
+        got = self.download(span=(5.0, 7.0))
+        self.assertEqual(got.offset, 4.0)
+        self.assertGreater(sample_tool._media_seconds(got.path), 3.0)
+
+    def test_a_missing_segment_fails_instead_of_downloading_the_stream(self):
+        (self.media / "seg3.ts").unlink()
+        with self.assertRaises(RuntimeError):
+            self.download(span=(5.0, 7.0))
+        self.assertFalse(any("--download-sections" in run
+                             for run in self.runs()))
+
+
+def wb_ffmpeg():
+    return shutil.which("ffmpeg") or "ffmpeg"
 
 
 if __name__ == "__main__":

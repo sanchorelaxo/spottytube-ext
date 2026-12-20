@@ -148,16 +148,33 @@ with ffprobe after it lands (and again before a cached section is reused), and
 a section that came back short is deleted. A short section is then fetched
 without yt-dlp's section flag: `yt-dlp -g` resolves the stream URL and ffmpeg
 seeks straight to the second (`-ss`/`-t` with stream copy), so the CDN still
-answers with just those seconds instead of the whole file. That seek is only
-used for a plain media URL: when `-g` resolves to an HLS manifest, ffmpeg's
-`-ss` counts from the current DVR window rather than the start of the
-broadcast, so the cut would be the right length from the wrong part of the
-stream. A playlist is therefore left to yt-dlp's own fragment-aware range
-download, and a stub from a playlist goes straight to the whole file. Only
-when the URL cannot be resolved or that cut also comes back short does the
-tool fetch the whole file, and the job's message says "fetched the whole
-file", because otherwise the only symptom is a job that takes minutes instead
-of seconds. Nothing to configure; this is how every download behaves.
+answers with just those seconds instead of the whole file.
+
+A live broadcast is never sampled through either seek. When the downloader
+reports the source as live, the tool fetches the media playlist itself with the
+player's `_HLS_skip` hint dropped (that manifest begins at the live edge),
+places every segment by its `#EXT-X-PROGRAM-DATE-TIME` rather than by summing
+`#EXTINF` (which drifts from the broadcast clock), downloads only the segments
+covering the range, and cuts the clip out of that local copy. A stamp is a wall
+clock, while the range is a second on the broadcast the player counts from, so
+the stamp is placed on the player's clock: when the downloader reports the
+broadcast's start time (YouTube's `release_timestamp`) each stamp is its
+wall-clock distance from that start; a manifest that opens at media sequence 0
+or 1 (Rumble's whole-broadcast window) puts its first listed segment at second
+0; only a manifest with neither falls back to media sequence times target
+duration. A range whose end lies past the live edge fails at once with
+"requested range not yet broadcast": the job ends in error with that message,
+and the widget waits for its player's live edge to pass the range end before it
+sends anything. A live player can report a finite duration (YouTube's and
+Rumble's DVR players do, and it grows with the broadcast), so the player's own
+live marker is what tells the widget it is live: `.ytp-live-badge` on YouTube,
+`.video-header-live-info` on Rumble, or an open-ended duration everywhere else.
+Waiting belongs to the page; the bridge never stalls a job until a broadcast
+catches up, and there is no whole-file fallback for a live playlist. Only when
+the URL cannot be resolved or a non-live cut also comes back short does the
+tool fetch the whole file, and the job's message says "fetched the whole file",
+because otherwise the only symptom is a job that takes minutes instead of
+seconds. Nothing to configure; this is how every download behaves.
 
 A range is cut by ffmpeg, which fetches the media itself and so has none of the
 headers the page's extractor would send. A CDN that checks where a request came

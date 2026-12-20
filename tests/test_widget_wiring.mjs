@@ -1582,3 +1582,94 @@ test("the popup offers the grant only when the page is out of reach", () => {
   assert.match(popup, /chrome\.tabs\.reload\(tab\.id\)/);
   assert.match(popup, /^\s*offerSiteAccess\(\);$/m);
 });
+
+// A live broadcast has no out-point to pick against: a player whose duration
+// is open-ended sits at its seekable edge, and that edge is the broadcast
+// clock. The panel must wait for a picked range to air before asking the
+// bridge, because the bridge refuses a range that is not broadcast yet.
+function runLiveEdge(el, doc = undefined) {
+  return new Function("findVideo", "document",
+    extract("liveBadgeShown") + "\n" + extract("liveEdge") + "\nreturn liveEdge;")(() => el, doc);
+}
+
+test("a live player is placed by its seekable edge", () => {
+  assert.equal(runLiveEdge({
+    duration: Infinity,
+    seekable: { length: 1, end: () => 732.5, start: () => 0 }
+  })(), 732.5);
+  // An ordinary video and a finished broadcast both have a finite duration.
+  assert.equal(runLiveEdge({ duration: 3600, seekable: { length: 1, end: () => 3600 } })(), null);
+  // A live player that has not loaded a range yet cannot be placed.
+  assert.equal(runLiveEdge({ duration: Infinity, seekable: { length: 0 } })(), null);
+  // YouTube's DVR player reports a finite, growing duration, so its own Live
+  // badge is what says it is live; without the badge the same player is a
+  // finished video. Rumble's player is the same shape and carries its own
+  // live marker on the page header.
+  const ytLive = { duration: 9173.77, seekable: { length: 1, end: () => 9173.77, start: () => 0 } };
+  const withBadge = { querySelector: (sel) => sel === ".ytp-live-badge" ? {} : null };
+  assert.equal(runLiveEdge(ytLive, withBadge)(), 9173.77);
+  assert.equal(runLiveEdge(ytLive, { querySelector: () => null })(), null);
+  const rumbleLive = { duration: 5951.16, seekable: { length: 1, end: () => 5951.16, start: () => 0 } };
+  const withRumbleBadge = { querySelector: (sel) => sel === ".video-header-live-info" ? {} : null };
+  assert.equal(runLiveEdge(rumbleLive, withRumbleBadge)(), 5951.16);
+  assert.equal(runLiveEdge(rumbleLive, { querySelector: () => null })(), null);
+});
+
+function runAwaitBroadcast(edges, startClock = 0) {
+  let clock = startClock;
+  const calls = [];
+  const queue = edges.slice();
+  const sleep = async (ms) => { clock += ms; };
+  const fn = new Function(
+    "alive", "liveEdge", "setStatus", "fmt", "sleep",
+    "LIVE_MARGIN_SECONDS", "LIVE_STALL_MS", "Date",
+    "async " + extract("awaitBroadcast") + "\nreturn awaitBroadcast;"
+  )(
+    () => true,
+    () => (queue.length > 1 ? queue.shift() : queue[0]),
+    (text, kind) => calls.push({ text, kind }),
+    (s) => String(s),
+    sleep,
+    4,
+    90000,
+    { now: () => clock }
+  );
+  return { fn, calls, clock: () => clock };
+}
+
+test("a range still airing is waited for on the page", async () => {
+  // The edge trails the range end, then catches up a whole margin past it.
+  const { fn, calls } = runAwaitBroadcast([100, 100, 101, 105]);
+  assert.equal(await fn(100), true);
+  assert.equal(calls.length, 3, "one wait per second until the edge clears the margin");
+  assert.match(calls[0].text, /waiting for the broadcast/);
+  assert.equal(calls[0].kind, "busy");
+});
+
+test("a range already aired is sent at once", async () => {
+  const { fn, calls } = runAwaitBroadcast([200]);
+  assert.equal(await fn(100), true);
+  assert.equal(calls.length, 0, "no wait and no status churn when the edge is ahead");
+});
+
+test("a finished broadcast is not held back", async () => {
+  const { fn, calls } = runAwaitBroadcast([null]);
+  assert.equal(await fn(100), true);
+  assert.equal(calls.length, 0);
+});
+
+test("a stalled live stream stops the wait with an error", async () => {
+  const { fn, calls } = runAwaitBroadcast([50]);
+  assert.equal(await fn(100), false);
+  const last = calls[calls.length - 1];
+  assert.match(last.text, /stopped advancing/);
+  assert.equal(last.kind, "err");
+});
+
+test("the panel waits for the broadcast before asking the bridge", () => {
+  const send = content.slice(content.indexOf('el.send.addEventListener("click"'));
+  const asked = send.indexOf('type: "sample"');
+  const wait = send.indexOf("awaitBroadcast(s.end)");
+  assert.ok(wait !== -1, "the send handler must call awaitBroadcast");
+  assert.ok(wait < asked, "the wait must happen before the sample request");
+});
