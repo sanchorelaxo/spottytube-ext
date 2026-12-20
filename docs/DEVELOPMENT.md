@@ -153,11 +153,17 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 572 python tests
+    python3 -m unittest discover -s tests -t . -v       # 590 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
                 tests/test_widget_wiring.mjs \
-                tests/test_e2e_cdp.mjs                  # 147 node tests
+                tests/test_e2e_cdp.mjs                  # 153 node tests
+
+Live streams are transient, so the live end-to-end test is opt-in and finds
+its own stream on YouTube's live tab and Rumble's live listing (`node --test`
+without `LIVE_E2E=1` skips both cases):
+
+    LIVE_E2E=1 node --test tests/test_live_e2e.mjs      # 2 live e2e tests
 
 `-t .` matters: without it the modules import top-level and `tests/__init__.py`
 never runs, so the suite reads your real settings file instead of the pinned
@@ -341,6 +347,12 @@ both suites on Ubuntu and on Windows for every push and pull request.
   pause/resume freezing and continuing the remaining time).
   `tests/test_e2e_cdp.mjs` checks that the e2e harness attaches to the
   extension's own service worker and not to a page's or another extension's.
+  `tests/test_live_e2e.mjs` (opt-in, `LIVE_E2E=1`, via `tests/live_probe.py`)
+  samples real live streams: it picks one on YouTube's live tab and one on
+  Rumble's live listing, asks `sample_tool.build_sample(..., install=False)`
+  for a range behind the aired edge (non-silent WAV, length matches the span),
+  then for a range past the edge and expects `RangeNotBroadcast`. x.com has
+  no public live listing, so it is not discovered there.
   `tests/test_widget_wiring.mjs` guards the contract between `content.js`
   and the files it loads: the page-fact layer (`findVideo` preferring the
   video.js tech, then YouTube's element, then any `<video>`; `sourceUrl`
