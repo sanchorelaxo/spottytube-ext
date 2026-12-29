@@ -30,9 +30,23 @@ _decode_cache = {}
 _probe_cache = {}
 
 
+def _spawn(argv, timeout=120):
+    """Run a tool and return the completed process.
+
+    A missing binary is reported by name: Windows' WinError 2 does not say
+    which tool it could not find, so a box without aubio would otherwise look
+    like a broken test instead of a missing tool.
+    """
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=timeout)
+    except FileNotFoundError:
+        raise RuntimeError(f"{Path(argv[0]).name} is not installed or not on "
+                           "PATH") from None
+
+
 def _run(argv, timeout=120):
     """Run a tool, return stdout bytes. stderr rides along in the error."""
-    done = subprocess.run(argv, capture_output=True, timeout=timeout)
+    done = _spawn(argv, timeout)
     if done.returncode != 0:
         tail = done.stderr.decode("utf-8", "replace").strip().splitlines()[-4:]
         raise RuntimeError(f"{Path(argv[0]).name} failed ({done.returncode}): "
@@ -46,7 +60,7 @@ def _run_both(argv, timeout=120):
     ffmpeg's filters write their meters to stderr, so anything that reads a
     printed measurement has to keep both streams.
     """
-    done = subprocess.run(argv, capture_output=True, timeout=timeout)
+    done = _spawn(argv, timeout)
     if done.returncode != 0:
         tail = done.stderr.decode("utf-8", "replace").strip().splitlines()[-4:]
         raise RuntimeError(f"{Path(argv[0]).name} failed ({done.returncode}): "

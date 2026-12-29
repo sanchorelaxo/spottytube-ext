@@ -52,6 +52,15 @@ MANIFEST = FIXTURES / "manifest.json"
 # the classes that want them turn them back on.
 QUIET_BASE = {"slice_to_beat": False, "edge_fade": "off"}
 
+# aubio is a separate download on Windows and the hosted runner does not carry
+# it, so every assertion that reads the tracker skips rather than fails. The
+# rest of the module still runs: the filters, the codec contract and the
+# settings policy need ffmpeg only. A skip here means "unmeasured on this box",
+# never "measured and fine".
+NEEDS_AUBIO = unittest.skipUnless(
+    shutil.which("aubio"),
+    "aubio is not installed, so the beat tracker cannot be measured")
+
 
 def _load(name, filename=None):
     """Load a tools/ module by path, the way the sibling test modules do."""
@@ -145,6 +154,7 @@ class ManifestIntegrity(AuralBase):
         self.assertLessEqual({"sfx", "synth", "derived"}, kinds)
         self.assertGreaterEqual(len(self.fixtures), 20)
 
+    @NEEDS_AUBIO
     def test_pinned_beats_are_what_aubio_still_reports(self):
         """Anti-rot: the manifest records measured beats, not a nominal tempo.
 
@@ -432,12 +442,14 @@ class BeatSlice(AuralBase):
         path = self.sample("click_120_exact", *self.RANGE, slice_to_beat=False)
         self.assertAlmostEqual(probe.wav_seconds(path), 17.0, delta=0.05)
 
+    @NEEDS_AUBIO
     def test_hard_slice_is_the_beat_span(self):
         span = self._detected_span()
         path = self.sample("click_120_exact", *self.RANGE, slice_to_beat=True,
                            slice_boundary="hard")
         self.assertAlmostEqual(probe.wav_seconds(path), span, delta=0.06)
 
+    @NEEDS_AUBIO
     def test_padded_slice_keeps_the_lead_in_it_was_asked_for(self):
         """The lead-in applies in full; the tail is whatever the range leaves.
 
@@ -460,6 +472,7 @@ class BeatSlice(AuralBase):
         self.assertGreater(small_s, probe.wav_seconds(hard))
         self.assertLess(large_s, 17.0)
 
+    @NEEDS_AUBIO
     def test_slicing_a_long_take_shrinks_it_to_its_beats(self):
         """Forty seconds of unpulsed rain: aubio still lays a grid on it.
 
@@ -477,8 +490,16 @@ class BeatSlice(AuralBase):
         self.assertLess(probe.wav_seconds(sliced), 39.5)
 
 
+@NEEDS_AUBIO   # with no tracker there is no beat count to come up short
 class NoBpm(AuralBase):
-    """A segment too short to yield four beats follows the no-BPM policy."""
+    """A segment too short to yield four beats follows the no-BPM policy.
+
+    The three policies are read from ``build_sample``'s result, so they need a
+    real aubio that really finds too few beats. Without it the pipeline takes
+    the aubio-missing branch instead, whose warning merely contains the word
+    BPM: that branch is a different policy, and testing it here would report a
+    green tick for a case that never ran.
+    """
 
     RANGE = ("0", "4")
 
@@ -498,7 +519,10 @@ class NoBpm(AuralBase):
         with self.assertRaises(RuntimeError) as caught:
             self.build("pattern_short_4s", *self.RANGE, slice_to_beat=True,
                        slice_no_bpm="block")
-        self.assertIn("BPM", str(caught.exception))
+        # Equality, not "BPM appears in the text": the aubio-missing message
+        # mentions BPM as well, so a substring check goes green on the wrong
+        # branch and reports a covered case that never ran.
+        self.assertEqual(str(caught.exception), beat_slice.NO_BPM_MESSAGE)
 
 
 class Silence(AuralBase):
@@ -508,6 +532,22 @@ class Silence(AuralBase):
         with self.assertRaises(RuntimeError) as caught:
             self.build("digital_silence_2s", "0", "2")
         self.assertIn("silent", str(caught.exception).lower())
+
+
+class ProbeTools(unittest.TestCase):
+    """The probe's own failure mode when a tool is not on the machine."""
+
+    def test_a_missing_tool_is_named_in_the_error(self):
+        """WinError 2 says only "cannot find the file", which reads like a bug.
+
+        On the Windows runner this was the whole traceback for five tests: the
+        name of the missing binary never appeared. The probe now says which
+        tool it looked for, so a bare runner is diagnosable from its log.
+        """
+        with self.assertRaises(RuntimeError) as caught:
+            probe._run(["spottytube-no-such-tool", "--version"])
+        self.assertEqual(str(caught.exception),
+                         "spottytube-no-such-tool is not installed or not on PATH")
 
 
 if __name__ == "__main__":

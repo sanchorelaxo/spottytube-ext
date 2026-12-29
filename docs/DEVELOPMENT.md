@@ -153,7 +153,7 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 624 python tests
+    python3 -m unittest discover -s tests -t . -v       # 625 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
                 tests/test_widget_wiring.mjs \
@@ -169,11 +169,17 @@ without `LIVE_E2E=1` skips both cases):
 never runs, so the suite reads your real settings file instead of the pinned
 temp path. Test modules import as `tests.test_x` on purpose.
 
-On Windows the command is `python`, not `python3`, and 33 tests skip
+On Windows the command is `python`, not `python3`, and 40 tests skip
 themselves: the bash installer tests, the `chmod 000` tests (Windows cannot
-lock a folder that way), the pty test, the Linux `amidi` transfer-mode path
-and a few Linux-only checks. `.github/workflows/tests.yml` runs
-both suites on Ubuntu and on Windows for every push and pull request.
+lock a folder that way), the pty test, the Linux `amidi` transfer-mode path,
+a few Linux-only checks, and the seven assertions in `test_aural_effects.py`
+that read aubio's beat tracker, because the Windows runner installs ffmpeg
+only. That is 33 skips from before the audio fixtures plus those seven. The
+Windows job still runs the pipeline, the filters, the codec contract and the
+settings policy; the beat numbers are pinned on Linux, where `aubio beat -T
+seconds` is what the manifest was measured with. A skipped beat test means
+unmeasured on that box, not passing. `.github/workflows/tests.yml` runs both
+suites on Ubuntu and on Windows for every push and pull request.
 
 - `tests/test_audio_chain.py` — 66 tests: the pure `-af` filter builder
   (`tools/audio_chain.py`) with no ffmpeg in sight, so a change to the chain
@@ -188,7 +194,7 @@ both suites on Ubuntu and on Windows for every push and pull request.
   these filters lives in `tests/test_sample_tool.py`. One exception runs
   ffmpeg here: a model path with a drive colon, spaces, commas, brackets, a
   semicolon and a quote has to reach `arnndn` intact.
-- `tests/test_aural_effects.py` — 34 tests: what each setting does to the
+- `tests/test_aural_effects.py` — 35 tests: what each setting does to the
   sound, measured on the WAV that was actually delivered. Every assertion
   compares a sample built with the setting on against a control built from the
   same range with it off, because a level on its own says nothing: highpass
