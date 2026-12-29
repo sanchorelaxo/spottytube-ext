@@ -153,7 +153,7 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 590 python tests
+    python3 -m unittest discover -s tests -t . -v       # 624 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
                 tests/test_widget_wiring.mjs \
@@ -188,6 +188,31 @@ both suites on Ubuntu and on Windows for every push and pull request.
   these filters lives in `tests/test_sample_tool.py`. One exception runs
   ffmpeg here: a model path with a drive colon, spaces, commas, brackets, a
   semicolon and a quote has to reach `arnndn` intact.
+- `tests/test_aural_effects.py` — 34 tests: what each setting does to the
+  sound, measured on the WAV that was actually delivered. Every assertion
+  compares a sample built with the setting on against a control built from the
+  same range with it off, because a level on its own says nothing: highpass
+  leaves the mids where they were while dropping the sub band 23 dB, a 3 kHz
+  lowpass cuts the sweep 19.6 dB above 6 kHz, afftdn takes 5 dB of hiss off a
+  noisy voice and leaves the speech band within 0.32 dB, atempo halves the
+  length and holds 220 Hz while varispeed doubles the pitch, a de-click taper
+  drops the first 20 ms more than 12 dB below the body, a padded beat cut keeps
+  the lead-in it was asked for, loudnorm lands within 2.5 LU of its target, and
+  the true-peak ceiling holds -6 dBTP on a hot snare that otherwise peaks above
+  it. No browser and no CDP: `build_sample` takes a local file, so the real cut
+  chain, the real ffmpeg and the real aubio run, and only the card install is
+  skipped. The material is a committed library under `tests/fixtures/audio/`
+  (29 files, 13 MB): ElevenLabs effects for texture, voice and real drums, plus
+  deterministic renders for the cases an API will not promise (exact 120 BPM,
+  digital silence, a DC offset, a 20 Hz-to-20 kHz sweep, a continuous 220 Hz
+  sine). `tests/fixtures/audio/generate.py` rebuilds and re-measures them;
+  the synthetic half needs no key, the SFX half reads `ELEVENLABS_API_KEY`.
+  `tests/audio_probe.py` holds the measurements (band RMS, peak, DC, LUFS,
+  true peak, autocorrelation pitch, onset, beat times) and is stdlib only, so
+  it collects nothing on its own. Two of these tests are anti-rot: every
+  fixture's recorded SHA-256 must still match, and aubio must still report the
+  beats the manifest pins, so an upstream change fails there instead of quietly
+  turning a slicing assertion into a coincidence.
 - `tests/test_beat_slice.py` — 20 tests: the beat-slicing seam
   (`tools/beat_slice.py`). The parser and the bounds arithmetic are pure, so
   a stdout line read whole (never whitespace-split, or the `bpm: 120` line

@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""What each settings key actually does to the sound.
+
+The unit tests prove the plumbing: that a filter was asked for, that a flag
+reached the command line. They cannot tell you whether the sample that lands on
+the tape lost its sub bass. This module closes that gap by falsifying the
+pipeline against fixtures whose contents are known in advance: build a sample
+from a source with a measured truth, measure the delivered WAV with ffmpeg, and
+assert the audible consequence.
+
+Two rules keep the assertions honest:
+
+* Each setting is measured against a control built from the same range with the
+  setting off. A level on its own says nothing; a level next to its control
+  says what changed.
+* No browser, no CDP. ``build_sample`` accepts a local file, so the real code
+  path runs here -- real ffmpeg, real aubio, the same float WAV re-header that
+  the deck receives.
+
+Fixtures live in ``tests/fixtures/audio`` and are described by its manifest,
+which ``tests/fixtures/audio/generate.py`` writes. Tests read the manifest and
+never import the generator.
+
+Run: python3 -m unittest tests.test_aural_effects -v
+"""
+
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+TOOLS = ROOT / "tools"
+for entry in (str(TOOLS), str(ROOT)):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
+
+from tests import audio_probe as probe  # noqa: E402
+
+FIXTURES = HERE / "fixtures" / "audio"
+MANIFEST = FIXTURES / "manifest.json"
+
+# Nothing in this module is a beat-slicing test unless it says so, and an
+# undeclared edge fade would measure its own fade instead of the setting under
+# test. Both are on by default in the schema, so every build turns them off and
+# the classes that want them turn them back on.
+QUIET_BASE = {"slice_to_beat": False, "edge_fade": "off"}
+
+
+def _load(name, filename=None):
+    """Load a tools/ module by path, the way the sibling test modules do."""
+    spec = importlib.util.spec_from_file_location(
+        name, TOOLS / (filename or f"{name}.py"))
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+sample_tool = _load("sample_tool")
+beat_slice = _load("beat_slice")
+
+
+class AuralBase(unittest.TestCase):
+    """Builds samples into a temp dir with one pinned settings file per build."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not MANIFEST.is_file():
+            raise unittest.SkipTest(
+                f"{MANIFEST} missing; run tests/fixtures/audio/generate.py")
+        cls.fixtures = json.loads(MANIFEST.read_text(encoding="utf-8"))["fixtures"]
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.writes = 0
+        self.builds = 0
+        patch = mock.patch.dict(os.environ, {"SPOTTYTUBE_SETTINGS": ""})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.card = self._card()
+
+    def _card(self):
+        """A card tree, so the build never has to search for one."""
+        root = self.tmp / "card"
+        for letter in "BGPRTY":
+            (root / "SK" / letter).mkdir(parents=True)
+        probe.write_wav(root / "SK" / "B" / "1.WAV", [0.0] * 64, None, 48000)
+        return root
+
+    def settings(self, **overrides):
+        """Write a fresh settings file and point the tool at it.
+
+        A new file per build, not a rewrite: a loader that caches on mtime
+        would otherwise hand the next build the previous build's answers.
+        """
+        cfg = dict(QUIET_BASE)
+        cfg.update(overrides)
+        self.writes += 1
+        path = self.tmp / f"settings-{self.writes}.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        os.environ["SPOTTYTUBE_SETTINGS"] = str(path)
+        return cfg
+
+    def build(self, fixture, start="0", end=None, **overrides):
+        entry = self.fixtures[fixture]
+        if end is None:
+            end = str(int(entry["duration"]))
+        # Two of these are arguments to build_sample, not settings keys: speed
+        # travel goes down the transport path, not through the settings file.
+        transport = {key: overrides.pop(key) for key in ("speed", "speed_method")
+                     if key in overrides}
+        self.settings(**overrides)
+        self.builds += 1
+        return sample_tool.build_sample(
+            str(FIXTURES / entry["file"]), start, end, card=self.card,
+            cache_dir=self.tmp / f"cache-{self.builds}", install=False,
+            **transport)
+
+    def sample(self, fixture, start="0", end=None, **overrides):
+        """The delivered WAV for one fixture under one set of settings."""
+        return self.build(fixture, start, end, **overrides).segment_path
+
+
+class ManifestIntegrity(AuralBase):
+    """The library describes itself truthfully, or the assertions are fiction."""
+
+    def test_every_fixture_file_matches_its_recorded_hash(self):
+        for ident, entry in self.fixtures.items():
+            path = FIXTURES / entry["file"]
+            self.assertTrue(path.is_file(), f"{ident} is recorded but missing")
+            digest = sample_tool.hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertEqual(digest, entry["sha256"], f"{ident} changed on disk")
+
+    def test_the_manifest_covers_more_than_one_kind_of_source(self):
+        kinds = {entry["kind"] for entry in self.fixtures.values()}
+        self.assertLessEqual({"sfx", "synth", "derived"}, kinds)
+        self.assertGreaterEqual(len(self.fixtures), 20)
+
+    def test_pinned_beats_are_what_aubio_still_reports(self):
+        """Anti-rot: the manifest records measured beats, not a nominal tempo.
+
+        aubio's tracker is the thing under test, and its behaviour is not a
+        promise from upstream. If an upgrade moves the beats, this fails here
+        instead of quietly turning every slicing assertion into a coincidence.
+        """
+        for ident in ("click_120_exact", "drums_120_straight"):
+            entry = self.fixtures[ident]
+            measured = probe.beat_times(FIXTURES / entry["file"])
+            pinned = entry["beats"]
+            self.assertEqual(len(measured), len(pinned), ident)
+            for got, want in zip(measured, pinned):
+                self.assertAlmostEqual(got, want, delta=0.05, msg=ident)
+
+
+class DeliveryContract(AuralBase):
+    """The shape the deck reads: plain float, 48 kHz, stereo, exact span."""
+
+    def test_the_delivered_wav_is_plain_float_48k_stereo(self):
+        path = self.sample("tone_220_sustained", "1", "3")
+        layout = probe.wav_layout(path)
+        self.assertEqual(layout["format_tag"], probe.FLOAT_WAV_TAG)
+        self.assertTrue(layout["is_float"])
+        self.assertEqual(layout["sample_rate"], 48000)
+        self.assertEqual(layout["channels"], 2)
+        self.assertEqual(layout["bits"], 32)
+
+    def test_a_44k_source_arrives_at_48k_without_changing_its_span(self):
+        path = self.sample("tone_220_sustained", "1", "4")
+        layout = probe.wav_layout(path)
+        self.assertEqual(layout["sample_rate"], 48000)
+        self.assertAlmostEqual(layout["seconds"], 3.0, delta=0.02)
+
+    def test_the_requested_range_is_what_arrives(self):
+        for start, end, expected in (("2", "5", 3.0), ("0:10", "0:12", 2.0)):
+            path = self.sample("rain_long_60s", start, end)
+            self.assertAlmostEqual(probe.wav_seconds(path), expected, delta=0.03,
+                                   msg=f"{start}-{end}")
+
+
+class Filters(AuralBase):
+    """highpass and lowpass, measured as band energy lost against a control."""
+
+    def test_highpass_removes_the_sub_band(self):
+        on = self.sample("drone_sub", "2", "6", highpass=True, highpass_hz=180)
+        off = self.sample("drone_sub", "2", "6", highpass=False)
+        below_on = probe.band_rms_db(on, lowpass=120)
+        below_off = probe.band_rms_db(off, lowpass=120)
+        self.assertLess(below_on, below_off - 10.0,
+                        f"sub band only moved {below_off - below_on:.1f} dB")
+
+    def test_highpass_leaves_the_mids_where_they_were(self):
+        on = self.sample("drone_sub", "2", "6", highpass=True, highpass_hz=180)
+        off = self.sample("drone_sub", "2", "6", highpass=False)
+        mid_on = probe.band_rms_db(on, highpass=400, lowpass=2000)
+        mid_off = probe.band_rms_db(off, highpass=400, lowpass=2000)
+        self.assertAlmostEqual(mid_on, mid_off, delta=3.0)
+
+    def test_lowpass_removes_the_top_band(self):
+        """The sweep puts real energy above the cutoff; the cymbal did not.
+
+        Measured: a cymbal shimmer only ever carried -48 dBFS between 3 and
+        8 kHz in this window, so a 3 kHz lowpass had nothing to remove. The log
+        sweep spends its last two seconds between 5 and 20 kHz, which is where
+        a cutoff is falsifiable.
+        """
+        on = self.sample("sweep_20_20k", "8", "10", lowpass=True, lowpass_hz=3000)
+        off = self.sample("sweep_20_20k", "8", "10", lowpass=False)
+        high_on = probe.band_rms_db(on, highpass=6000)
+        high_off = probe.band_rms_db(off, highpass=6000)
+        self.assertLess(high_on, high_off - 15.0,
+                        f"top band only moved {high_off - high_on:.1f} dB")
+
+    def test_lowpass_leaves_the_body_intact(self):
+        on = self.sample("drone_sub", "2", "6", lowpass=True, lowpass_hz=3000)
+        off = self.sample("drone_sub", "2", "6", lowpass=False)
+        body_on = probe.band_rms_db(on, lowpass=120)
+        body_off = probe.band_rms_db(off, lowpass=120)
+        self.assertAlmostEqual(body_on, body_off, delta=3.0)
+
+
+class DcShift(AuralBase):
+    """dc_shift subtracts the measured offset; without it the offset survives."""
+
+    def test_dc_shift_removes_the_offset(self):
+        path = self.sample("dc_offset_sine", "1", "5", dc_shift=True)
+        offset = probe.dc_mean(probe.decode(path))
+        self.assertLess(abs(offset), 0.01, f"residual offset {offset:.4f}")
+
+    def test_without_dc_shift_the_offset_reaches_the_tape(self):
+        path = self.sample("dc_offset_sine", "1", "5", dc_shift=False)
+        offset = probe.dc_mean(probe.decode(path))
+        self.assertAlmostEqual(offset, 0.2, delta=0.02)
+
+
+class TrimSilence(AuralBase):
+    """trim_silence moves the audible content to the head of the sample.
+
+    Measured against the same cut with the trim off, because the fixture owns
+    1.5 s of padding but the voice that follows carries its own lead-in as
+    well: the control's first audible block lands at 2.115 s. The trimmed copy's
+    lands at 0.52 s, so the trim moves the onset forward by 1.6 s and shortens
+    the sample by the same 1.6 s. The half second it leaves is its own
+    threshold at work: silenceremove stops on the first peak over -50 dBFS,
+    which is a lone blip well before the run of sound an RMS envelope reports.
+    A threshold greedy enough to swallow that would start eating quiet speech.
+    """
+
+    def test_trim_silence_removes_the_leading_padding(self):
+        trimmed = self.sample("voice_silence_padded", "0", "12",
+                              trim_silence=True, trim_threshold_db=-50)
+        control = self.sample("voice_silence_padded", "0", "12",
+                              trim_silence=False)
+        ahead = (probe.first_nonsilent_s(probe.decode(control), 48000)
+                 - probe.first_nonsilent_s(probe.decode(trimmed), 48000))
+        self.assertGreater(ahead, 1.0, f"onset only moved {ahead:.2f}s")
+        self.assertLess(probe.wav_seconds(trimmed) - 1.0,
+                        probe.wav_seconds(control))
+
+    def test_without_trim_silence_the_padding_stays(self):
+        path = self.sample("voice_silence_padded", "0", "12", trim_silence=False)
+        samples = probe.decode(path)
+        self.assertGreater(probe.first_nonsilent_s(samples, 48000), 1.5)
+        self.assertAlmostEqual(probe.wav_seconds(path), 12.0, delta=0.05)
+
+
+class Denoise(AuralBase):
+    """noise_reduction takes the hiss out of a noisy recording.
+
+    Measured on the top band, where the noise lives and the voice does not. A
+    pure 50 Hz hum was tried first and both afftdn and anlmdn left it exactly
+    where it was (0.0 dB): they subtract a broadband noise floor, not a
+    stationary tone. The noisy voice carries hiss up to 20 kHz that they do
+    subtract, by about 6 dB, while the speech band stays put.
+    """
+
+    def _hiss(self, path):
+        return probe.band_rms_db(path, highpass=12000)
+
+    def test_noise_reduction_removes_the_hiss(self):
+        on = self.sample("voice_noisy", "1", "9", noise_reduction=True,
+                         nr_method="afftdn")
+        off = self.sample("voice_noisy", "1", "9", noise_reduction=False)
+        hiss_on, hiss_off = self._hiss(on), self._hiss(off)
+        self.assertLess(hiss_on, hiss_off - 3.0,
+                        f"hiss only moved {hiss_off - hiss_on:.1f} dB")
+
+    def test_the_voice_survives_the_denoise(self):
+        on = self.sample("voice_noisy", "1", "9", noise_reduction=True,
+                         nr_method="afftdn")
+        off = self.sample("voice_noisy", "1", "9", noise_reduction=False)
+        vox_on = probe.band_rms_db(on, highpass=300, lowpass=3000)
+        vox_off = probe.band_rms_db(off, highpass=300, lowpass=3000)
+        self.assertAlmostEqual(vox_on, vox_off, delta=1.5)
+
+
+class Loudness(AuralBase):
+    """loudnorm reaches the target it was given, not merely some level."""
+
+    def test_loudnorm_hits_the_target(self):
+        """Single-pass loudnorm lands near the target, not on it.
+
+        Measured on a 26 s swell: a -23 target delivers -21.1. The tolerance
+        covers that; the two-target test below still proves the number is
+        being read, not ignored.
+        """
+        path = self.sample("dynamics_swell", "0", "26", loudnorm=True,
+                           loudnorm_i=-23.0)
+        self.assertAlmostEqual(probe.loudness(path)["i"], -23.0, delta=2.5)
+
+    def test_two_targets_produce_two_levels(self):
+        quiet = self.sample("dynamics_swell", "0", "26", loudnorm=True,
+                            loudnorm_i=-23.0)
+        loud = self.sample("dynamics_swell", "0", "26", loudnorm=True,
+                           loudnorm_i=-14.0)
+        gain = probe.loudness(loud)["i"] - probe.loudness(quiet)["i"]
+        self.assertGreater(gain, 6.0, f"targets differ by only {gain:.1f} LU")
+
+    def test_without_loudnorm_the_source_level_is_kept(self):
+        path = self.sample("dynamics_swell", "0", "26", loudnorm=False)
+        source = probe.loudness(FIXTURES / self.fixtures["dynamics_swell"]["file"])
+        self.assertAlmostEqual(probe.loudness(path)["i"], source["i"], delta=2.0)
+
+
+class TruePeak(AuralBase):
+    """true_peak is a ceiling on the inter-sample peak, not the sample peak."""
+
+    def test_true_peak_holds_the_ceiling(self):
+        path = self.sample("snare_hot_2x", "0", "12", true_peak=True,
+                           true_peak_dbtp=-6.0)
+        measured = probe.true_peak_dbtp(path)
+        self.assertLess(measured, -5.0, f"delivered {measured:.2f} dBTP")
+
+    def test_without_true_peak_the_hot_snare_stays_hot(self):
+        path = self.sample("snare_hot_2x", "0", "12", true_peak=False)
+        self.assertGreater(probe.true_peak_dbtp(path), -1.5)
+
+
+class Speed(AuralBase):
+    """atempo stretches time and leaves the pitch; varispeed moves both.
+
+    Run on the continuous 220 Hz sine: a pure tone has one unambiguous
+    autocorrelation peak, so a 2x varispeed must read 440 Hz and a 2x atempo
+    must still read 220 Hz.
+    """
+
+    RANGE = ("0", "4")
+
+    def _pitch(self, path):
+        return probe.pitch_hz(probe.decode(path), 48000)
+
+    def test_atempo_shortens_without_moving_the_pitch(self):
+        one = self.sample("sine_220_continuous", *self.RANGE, speed=1.0,
+                          speed_method="atempo")
+        two = self.sample("sine_220_continuous", *self.RANGE, speed=2.0,
+                          speed_method="atempo")
+        self.assertAlmostEqual(probe.wav_seconds(two) / probe.wav_seconds(one),
+                               0.5, delta=0.03)
+        self.assertAlmostEqual(self._pitch(two) / self._pitch(one), 1.0, delta=0.04)
+
+    def test_varispeed_carries_the_pitch_with_the_speed(self):
+        one = self.sample("sine_220_continuous", *self.RANGE, speed=1.0,
+                          speed_method="varispeed")
+        two = self.sample("sine_220_continuous", *self.RANGE, speed=2.0,
+                          speed_method="varispeed")
+        self.assertAlmostEqual(probe.wav_seconds(two) / probe.wav_seconds(one),
+                               0.5, delta=0.03)
+        self.assertAlmostEqual(self._pitch(two) / self._pitch(one), 2.0, delta=0.15)
+
+    def test_a_slow_speed_stretches_the_sample(self):
+        one = self.sample("sine_220_continuous", *self.RANGE, speed=1.0,
+                          speed_method="atempo")
+        half = self.sample("sine_220_continuous", *self.RANGE, speed=0.5,
+                           speed_method="atempo")
+        self.assertAlmostEqual(probe.wav_seconds(half) / probe.wav_seconds(one),
+                               2.0, delta=0.06)
+
+
+class Edges(AuralBase):
+    """edge_fade removes the step a mid-waveform cut would leave.
+
+    On the continuous sine, not on an API fixture: an ElevenLabs effect can
+    open with its own lead-in silence, and a head that is silent anyway cannot
+    show whether a fade was applied. This tone is at full level from sample
+    zero, so every cut lands mid-cycle.
+    """
+
+    RANGE = ("1", "3")
+
+    def _head_relative_db(self, path):
+        """Level of the first 20 ms, relative to the body of the sample."""
+        return probe.window_rms_db(path, 0.0, 0.02) - probe.rms_db(
+            probe.decode(path))
+
+    def test_declick_fades_the_first_milliseconds(self):
+        fade = self.sample("sine_220_continuous", *self.RANGE,
+                           edge_fade="declick", edge_fade_ms=200)
+        dry = self.sample("sine_220_continuous", *self.RANGE, edge_fade="off")
+        self.assertLess(self._head_relative_db(fade),
+                        self._head_relative_db(dry) - 12.0)
+
+    def test_off_leaves_the_head_at_full_level(self):
+        dry = self.sample("sine_220_continuous", *self.RANGE, edge_fade="off")
+        self.assertGreater(self._head_relative_db(dry), -3.0)
+
+
+class BeatSlice(AuralBase):
+    """slice_to_beat cuts to the beats aubio found in the delivered segment.
+
+    The span always comes from aubio run on the same cut with slicing off, not
+    from the manifest: the manifest describes the whole file, and a shorter cut
+    is different material with its own beats.
+    """
+
+    RANGE = ("0", "17")
+
+    def _detected_span(self):
+        plain = self.sample("click_120_exact", *self.RANGE, slice_to_beat=False)
+        beats = probe.beat_times(plain)
+        self.assertGreaterEqual(len(beats), beat_slice.MIN_BEATS)
+        return beats[-1] - beats[0]
+
+    def test_slicing_off_keeps_the_requested_range(self):
+        path = self.sample("click_120_exact", *self.RANGE, slice_to_beat=False)
+        self.assertAlmostEqual(probe.wav_seconds(path), 17.0, delta=0.05)
+
+    def test_hard_slice_is_the_beat_span(self):
+        span = self._detected_span()
+        path = self.sample("click_120_exact", *self.RANGE, slice_to_beat=True,
+                           slice_boundary="hard")
+        self.assertAlmostEqual(probe.wav_seconds(path), span, delta=0.06)
+
+    def test_padded_slice_keeps_the_lead_in_it_was_asked_for(self):
+        """The lead-in applies in full; the tail is whatever the range leaves.
+
+        A padded cut keeps pad_ms before the first beat and pad_ms after the
+        last, clamped to the file. aubio's last beat here sits 15 ms short of
+        the range end, so the tail has almost nothing to give back. The two pad
+        values are therefore compared with each other: whatever the tail does,
+        the difference between the samples is the difference between the pads.
+        Both stay in range: the schema caps the pad at 200 ms and a larger value
+        loads as the 5 ms default rather than being clamped.
+        """
+        hard = self.sample("click_120_exact", *self.RANGE, slice_to_beat=True,
+                           slice_boundary="hard")
+        small = self.sample("click_120_exact", *self.RANGE, slice_to_beat=True,
+                            slice_boundary="padded", slice_pad_ms=20)
+        large = self.sample("click_120_exact", *self.RANGE, slice_to_beat=True,
+                            slice_boundary="padded", slice_pad_ms=150)
+        small_s, large_s = probe.wav_seconds(small), probe.wav_seconds(large)
+        self.assertAlmostEqual(large_s - small_s, 0.130, delta=0.03)
+        self.assertGreater(small_s, probe.wav_seconds(hard))
+        self.assertLess(large_s, 17.0)
+
+    def test_slicing_a_long_take_shrinks_it_to_its_beats(self):
+        """Forty seconds of unpulsed rain: aubio still lays a grid on it.
+
+        Whatever it reports, the delivered sample must be the span between the
+        first and last reported beat, not the requested range. Forty rather
+        than the fixture's full minute because MAX_LOOP_SECONDS is 42.
+        """
+        plain = self.sample("rain_long_60s", "0", "40", slice_to_beat=False)
+        beats = probe.beat_times(plain)
+        self.assertGreaterEqual(len(beats), beat_slice.MIN_BEATS)
+        span = beats[-1] - beats[0]
+        sliced = self.sample("rain_long_60s", "0", "40", slice_to_beat=True,
+                             slice_boundary="hard")
+        self.assertAlmostEqual(probe.wav_seconds(sliced), span, delta=0.2)
+        self.assertLess(probe.wav_seconds(sliced), 39.5)
+
+
+class NoBpm(AuralBase):
+    """A segment too short to yield four beats follows the no-BPM policy."""
+
+    RANGE = ("0", "4")
+
+    def test_warn_keeps_the_range_and_reports(self):
+        result = self.build("pattern_short_4s", *self.RANGE, slice_to_beat=True,
+                            slice_no_bpm="warn")
+        self.assertEqual(result.warning, beat_slice.NO_BPM_MESSAGE)
+        self.assertAlmostEqual(probe.wav_seconds(result.segment_path), 4.0,
+                               delta=0.05)
+
+    def test_skip_is_silent(self):
+        result = self.build("pattern_short_4s", *self.RANGE, slice_to_beat=True,
+                            slice_no_bpm="skip")
+        self.assertIsNone(result.warning)
+
+    def test_block_refuses_the_build(self):
+        with self.assertRaises(RuntimeError) as caught:
+            self.build("pattern_short_4s", *self.RANGE, slice_to_beat=True,
+                       slice_no_bpm="block")
+        self.assertIn("BPM", str(caught.exception))
+
+
+class Silence(AuralBase):
+    """A digitally silent cut is refused instead of installed as a blank sample."""
+
+    def test_digital_silence_is_refused(self):
+        with self.assertRaises(RuntimeError) as caught:
+            self.build("digital_silence_2s", "0", "2")
+        self.assertIn("silent", str(caught.exception).lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
