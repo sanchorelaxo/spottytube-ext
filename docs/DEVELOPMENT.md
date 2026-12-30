@@ -208,10 +208,12 @@ suites on Ubuntu and on Windows for every push and pull request.
   it. No browser and no CDP: `build_sample` takes a local file, so the real cut
   chain, the real ffmpeg and the real aubio run, and only the card install is
   skipped. The material is a committed library under `tests/fixtures/audio/`
-  (29 files, 13 MB): ElevenLabs effects for texture, voice and real drums, plus
+  (31 files, 15 MB): ElevenLabs effects for texture, voice and real drums, plus
   deterministic renders for the cases an API will not promise (exact 120 BPM,
   digital silence, a DC offset, a 20 Hz-to-20 kHz sweep, a continuous 220 Hz
-  sine). `tests/fixtures/audio/generate.py` rebuilds and re-measures them;
+  sine, a 90 s bed long enough to reach the 84 s cut ceiling, and a 48 kHz tone
+  that makes the resampler choice a no-op).
+  `tests/fixtures/audio/generate.py` rebuilds and re-measures them;
   the synthetic half needs no key, the SFX half reads `ELEVENLABS_API_KEY`.
   `tests/audio_probe.py` holds the measurements (band RMS, peak, DC, LUFS,
   true peak, autocorrelation pitch, onset, beat times) and is stdlib only, so

@@ -124,6 +124,7 @@ DERIVED_FROM = [
     ("hum_50hz_voice", "voice_quiet", "a stationary hum, which afftdn ignores"),
     ("snare_hot_2x", "snare_hot", "true_peak ceiling on a 0 dBFS stereo hit"),
     ("rain_long_60s", "rain_tin", "cut_seek fast vs accurate, 42 s ceiling"),
+    ("bed_long_90s", "rain_tin", "RAW_CUT_CEILING: 84s of range fits, 85s is refused"),
 ]
 
 SYNTH = [
@@ -136,7 +137,15 @@ SYNTH = [
     ("noise_bed_pink", "denoise with no signal"),
     ("sweep_20_20k", "actual highpass and lowpass cutoff"),
     ("sine_220_continuous", "edge_fade at a mid-cycle cut, speed pitch"),
+    ("tone_48k_440", "resampler's no-op control: swr and soxr ship the same bytes"),
 ]
+
+# Synthesised at a rate other than the 44.1 kHz library default. A 48 kHz
+# source is the only way to give the resampler setting a control that must do
+# nothing: the cut already pins -ar 48000, so resampling 48 kHz to 48 kHz has
+# no rate to change and both choices have to deliver identical samples.
+SYNTH_RATE = {"tone_48k_440": 48000}
+
 
 # Encoded to mono mp3 to keep the library under a dozen megabytes. Timing and
 # tempo survive the codec, and the manifest pins the beats measured *after*
@@ -379,6 +388,18 @@ def build_synth(ident):
         for index in range(int(4.0 * RATE)):
             out.append(0.5 * math.sin(2.0 * math.pi * 220.0 * index / RATE))
         return out, array("f", out)
+    if ident == "tone_48k_440":
+        # The one fixture not at 44.1 kHz. Same tone-in, nothing-to-convert
+        # shape as the sine above, rendered at the rate the pipeline delivers:
+        # a cut of this file needs no rate conversion, so the resampler
+        # setting has nothing to change and both choices must ship the same
+        # bytes. Kept mono to hold the file under a megabyte; the upmix to
+        # stereo is not a resample and applies equally to both builds.
+        rate = SYNTH_RATE[ident]
+        out = array("f")
+        for index in range(int(4.0 * rate)):
+            out.append(0.5 * math.sin(2.0 * math.pi * 440.0 * index / rate))
+        return out, None
     raise SystemExit(f"unknown synthetic fixture {ident!r}")
 
 
@@ -448,6 +469,19 @@ def build_derived(ident):
         target = DERIVED / f"{ident}.m4a"
         probe._run([probe.FFMPEG, "-v", "error", "-y", "-stream_loop", "4",
                     "-i", str(SOURCES / "rain_tin.mp3"), "-t", "60",
+                    "-c:a", "aac", "-b:a", "128k", "-g", "50",
+                    "-movflags", "+faststart", str(target)])
+        return target
+
+    if ident == "bed_long_90s":
+        # Ninety seconds so RAW_CUT_CEILING (MAX_LOOP_SECONDS 42 at MAX_SPEED
+        # 2x = 84 s of range) can be reached and stepped over: 0-84 has to be
+        # accepted, 0-85 has to be refused before ffmpeg runs. Every other
+        # source is shorter than 84 s, so no cut can even ask the question.
+        # Same container and GOP as the 60 s bed, for the same seek reason.
+        target = DERIVED / f"{ident}.m4a"
+        probe._run([probe.FFMPEG, "-v", "error", "-y", "-stream_loop", "5",
+                    "-i", str(SOURCES / "rain_tin.mp3"), "-t", "90",
                     "-c:a", "aac", "-b:a", "128k", "-g", "50",
                     "-movflags", "+faststart", str(target)])
         return target
@@ -558,7 +592,7 @@ def main():
                 scratch.unlink(missing_ok=True)
             else:
                 path = DERIVED / f"{ident}.wav"
-                probe.write_wav(path, left, None, RATE)
+                probe.write_wav(path, left, None, SYNTH_RATE.get(ident, RATE))
             entries.append((ident, path, "synth", {"proves": proves}))
 
     if not entries:

@@ -33,7 +33,10 @@ asserts the measured aural consequence on the shipped file.
 
 1. Sources stay at 44.1 kHz. `resampler` (swr vs soxr) and `dither` only differ
    on a non-48 kHz source; pre-resampling fixtures to 48 kHz would silently
-   delete two tests.
+   delete two tests. One deliberate 48 kHz exception exists, `tone_48k_440`,
+   because a source that is already at the deck's rate is the only material on
+   which the resampler pair is a no-op, and that no-op is the control that
+   proves the pair's difference is real. Every other source stays at 44.1 kHz.
 2. The pipeline's contract is a plain 48 kHz float WAV. Delivered files are
    checked for `WAVE_FORMAT_IEEE_FLOAT`, 48 kHz, two channels, and an exact
    frame count.
