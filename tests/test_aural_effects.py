@@ -23,6 +23,13 @@ dropping the resampler term, hardcoding the true-peak ceiling or the trim
 threshold, forcing one loudnorm mode, letting arnndn fall back to afftdn,
 shifting the accurate seek, and giving the dither term an integer output format.
 
+The negative controls were falsified the other way round, by making the setting
+do too much: trimming at -6 dB (which leaves a silent sample and is refused) and
+at -30 dB (which shaves 0.10 s off a bed that never stops), giving afftdn a
+highpass term (which then takes a stationary hum, and gains pink noise when the
+term carries a volume), pointing the highpass at the top band, and raising
+``beat_slice.MIN_BEATS`` above the grid aubio finds on a rubato solo.
+
 Fixtures live in ``tests/fixtures/audio`` and are described by its manifest,
 which ``tests/fixtures/audio/generate.py`` writes. Tests read the manifest and
 never import the generator.
@@ -373,6 +380,29 @@ class Filters(AuralBase):
         body_off = probe.band_rms_db(off, lowpass=120)
         self.assertAlmostEqual(body_on, body_off, delta=3.0)
 
+    def test_a_highpass_does_not_cut_the_top_band(self):
+        """Negative control: the highpass acts on the low end only.
+
+        On the same sweep, 8-10 s sits at 6-16 kHz where the material really
+        is. Measured: -9.99 dB there with the filter off and -9.99 dB with a
+        120 Hz highpass, so the treble is untouched while the low end of other
+        fixtures moves. Falsified by giving the highpass a lowpass term, which
+        empties that band.
+
+        The symmetric claim for the low octave was measured and thrown away:
+        ``band_rms_db`` uses two-pole filters, so a 40-400 Hz reading on this
+        sweep is dominated by leakage from the loud high frequencies, and a
+        lowpass pushed down to 60 Hz moved it by 0.00 dB on 0-2 s and on 0-4 s.
+        A bound that cannot move is not a control.
+        """
+        off = self.sample("sweep_20_20k", "8", "10", highpass=False)
+        on = self.sample("sweep_20_20k", "8", "10", highpass=True,
+                         highpass_hz=120)
+        top_off = probe.band_rms_db(off, highpass=6000)
+        top_on = probe.band_rms_db(on, highpass=6000)
+        self.assertAlmostEqual(top_on, top_off, delta=0.5)
+        self.assertLess(top_off, -6.0, "the fixture has no treble to protect")
+
 
 class DcShift(AuralBase):
     """dc_shift subtracts the measured offset; without it the offset survives."""
@@ -431,6 +461,25 @@ class TrimSilence(AuralBase):
             lengths[threshold] = probe.wav_seconds(path)
         self.assertGreater(lengths[-50] - lengths[-40], 0.3, lengths)
 
+    def test_a_continuous_bed_is_not_trimmed(self):
+        """Negative control: a bed that never stops must come through whole.
+
+        cafe_bed holds -36.85 LUFS with an LRA of 5.6, so it has no leading
+        silence to find. Measured: 14.0 s both ways, -36.97 dBFS RMS both ways,
+        -38.58 dB in the 300-3000 Hz band both ways. The same setting takes
+        1.6 s off the padded voice, which is what makes this a control and not
+        a no-op. Bytes do differ, because silenceremove still runs, so the
+        assertions are on what the ear gets.
+        """
+        off = self.sample("cafe_bed", "0", "14", trim_silence=False)
+        on = self.sample("cafe_bed", "0", "14", trim_silence=True)
+        self.assertAlmostEqual(probe.wav_seconds(on),
+                               probe.wav_seconds(off), delta=0.02)
+        self.assertAlmostEqual(probe.rms_db(probe.decode(on)),
+                               probe.rms_db(probe.decode(off)), delta=0.1)
+        self.assertAlmostEqual(probe.band_rms_db(on, 300, 3000),
+                               probe.band_rms_db(off, 300, 3000), delta=0.1)
+
 
 class Denoise(AuralBase):
     """noise_reduction takes the hiss out of a noisy recording.
@@ -460,6 +509,51 @@ class Denoise(AuralBase):
         vox_on = probe.band_rms_db(on, highpass=300, lowpass=3000)
         vox_off = probe.band_rms_db(off, highpass=300, lowpass=3000)
         self.assertAlmostEqual(vox_on, vox_off, delta=1.5)
+
+    def test_the_highpass_takes_the_hum_and_the_denoiser_does_not(self):
+        """Negative control: a stationary tone is the highpass's job.
+
+        The docstring above claimed this; now it is measured and pinned. On
+        hum_50hz_voice 2-10 s the 20-120 Hz band sits at -28.95 dB, the 120 Hz
+        highpass takes it to -42.87 (13.9 dB down), and afftdn leaves it at
+        -28.97. Both directions are asserted: the highpass has to work, and the
+        denoiser has to decline. A denoiser that grew a rumble filter would
+        pass the first half and fail the second.
+        """
+        def hum(path):
+            return probe.band_rms_db(path, lowpass=120)
+
+        base = self.sample("hum_50hz_voice", "2", "10", noise_reduction=False)
+        high = self.sample("hum_50hz_voice", "2", "10", highpass=True,
+                           highpass_hz=120)
+        spectral = self.sample("hum_50hz_voice", "2", "10",
+                               noise_reduction=True, nr_method="afftdn")
+        self.assertLess(hum(high), hum(base) - 10.0,
+                        f"highpass moved the hum {hum(base) - hum(high):.2f} dB")
+        self.assertAlmostEqual(hum(spectral), hum(base), delta=1.0,
+                               msg=f"denoiser moved the hum "
+                                   f"{hum(base) - hum(spectral):.2f} dB")
+
+    def test_denoise_leaves_noise_with_no_signal_where_it_was(self):
+        """Negative control: on pure noise, the noise floor is the material.
+
+        afftdn estimates a floor and subtracts it. On a file that is nothing
+        but stationary pink noise the estimate is the material, so the output
+        is the input: measured 0-5 s, -23.26 dBFS RMS to -23.29, peak -10.24 to
+        -10.08, -22.19 to -22.20 LUFS. A denoiser that gained the material
+        breaks this, and one that nulled it would be refused earlier as a
+        silent sample.
+        """
+        off = self.sample("noise_bed_pink", "0", "5", noise_reduction=False)
+        on = self.sample("noise_bed_pink", "0", "5", noise_reduction=True,
+                         nr_method="afftdn")
+        on_pcm, off_pcm = probe.decode(on), probe.decode(off)
+        self.assertAlmostEqual(probe.rms_db(on_pcm), probe.rms_db(off_pcm),
+                               delta=1.0)
+        self.assertAlmostEqual(probe.peak_db(on_pcm), probe.peak_db(off_pcm),
+                               delta=1.0)
+        self.assertAlmostEqual(probe.loudness(on)["i"], probe.loudness(off)["i"],
+                               delta=0.5)
 
 
 class DenoiseModels(AuralBase):
@@ -751,6 +845,28 @@ class NoBpm(AuralBase):
         # mentions BPM as well, so a substring check goes green on the wrong
         # branch and reports a covered case that never ran.
         self.assertEqual(str(caught.exception), beat_slice.NO_BPM_MESSAGE)
+
+    def test_a_spurious_grid_does_not_trip_the_policy(self):
+        """Negative control: the policy counts beats, it does not judge music.
+
+        drums_free has no steady pulse and aubio lays a grid on it anyway: 23
+        beats over 17 s, well past MIN_BEATS. So the strictest policy must not
+        fire. Measured: block builds, warns nothing, and delivers the 13.177 s
+        span between the first and last detected beat rather than the 17 s
+        asked for. Raising the floor to 24 turns this red while the three tests
+        above stay red for their own reason, so the pair brackets the threshold
+        from both sides.
+        """
+        plain = self.sample("drums_free", "0", "17", slice_to_beat=False)
+        beats = probe.beat_times(plain)
+        self.assertGreaterEqual(len(beats), beat_slice.MIN_BEATS)
+        span = beats[-1] - beats[0]
+        result = self.build("drums_free", "0", "17", slice_to_beat=True,
+                            slice_no_bpm="block")
+        self.assertIsNone(result.warning)
+        self.assertAlmostEqual(probe.wav_seconds(result.segment_path), span,
+                               delta=0.06)
+        self.assertLess(probe.wav_seconds(result.segment_path), 16.9)
 
 
 class Silence(AuralBase):
