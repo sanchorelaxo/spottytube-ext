@@ -153,11 +153,16 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 625 python tests
+    python3 -m unittest discover -s tests -t . -v       # 649 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
-                tests/test_widget_wiring.mjs \
-                tests/test_e2e_cdp.mjs                  # 154 node tests
+                tests/test_e2e_cdp.mjs \
+                e2e/test_widget_wiring.mjs              # 154 node tests
+
+`e2e/test_widget_wiring.mjs` sits with the rest of the node harness in `e2e/`,
+beside `cdp.mjs` and the drivers; it reads `extension/content.js` and
+`extension/manifest.json` through a path relative to its own file and needs no
+browser, no bridge and no deck.
 
 Live streams are transient, so the live end-to-end test is opt-in and finds
 its own stream on YouTube's live tab and Rumble's live listing (`node --test`
@@ -402,7 +407,7 @@ suites on Ubuntu and on Windows for every push and pull request.
   for a range behind the aired edge (non-silent WAV, length matches the span),
   then for a range past the edge and expects `RangeNotBroadcast`. x.com has
   no public live listing, so it is not discovered there.
-  `tests/test_widget_wiring.mjs` guards the contract between `content.js`
+  `e2e/test_widget_wiring.mjs` guards the contract between `content.js`
   and the files it loads: the page-fact layer (`findVideo` preferring the
   video.js tech, then YouTube's element, then any `<video>`; `sourceUrl`
   preferring a player's media URL and falling back to the page; `sourceLabel`

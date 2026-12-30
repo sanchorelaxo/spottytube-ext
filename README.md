@@ -500,8 +500,9 @@ if the source is audible there, the fault is the cut filters. This is how the
     extension/popup.html, popup.js toolbar popup: show switch, bridge status, Start, Restart, Stop
     extension/selection.js         start/end state machine + countdown (tested in node)
     extension/speed.js             playback-rate model (tested in node)
-    tests/                         bridge, tool, settings and widget tests
+    tests/                         bridge, tool, settings and node unit tests
     tests/fakebin.py               fake executables that also run on Windows
+    e2e/                           node harness: widget wiring tests, CDP drivers, fixtures
     .github/workflows/tests.yml    both suites on Ubuntu and Windows
 
 ## Licence

@@ -485,7 +485,7 @@ the range end. Full recipe in references/live-hls-sampling.md.
   the unit before trusting it. See references/spotykach-usb.md for the
   non-destructive probe recipe.
 - A green suite is not evidence that a guard exists. The widget's own functions
-  are tested in the node harness (tests/test_widget_wiring.mjs, plain
+  are tested in the node harness (e2e/test_widget_wiring.mjs, plain
   `node --test`; there is no jsdom and no package.json), and an assertion that
   merely greps the source for a token passes with the feature deleted. To test
   shipped widget code, extract the function text with a helper that asserts it

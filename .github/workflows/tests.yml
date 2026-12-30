@@ -31,4 +31,4 @@ jobs:
 
       - name: Widget tests
         shell: bash
-        run: node --test tests/*.mjs
+        run: node --test tests/*.mjs e2e/test_widget_wiring.mjs

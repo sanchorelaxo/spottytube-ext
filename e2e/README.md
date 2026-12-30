@@ -92,6 +92,12 @@ range. On success the last stdout line is `JOB_ID: <id>`.
 
   Without `LIVE_E2E=1` both cases skip. x.com has no public live listing, so it
   is not discovered here.
+- test_widget_wiring.mjs — the widget's wiring contract, run as a plain node
+  test (`node --test e2e/test_widget_wiring.mjs`): it reads
+  `extension/content.js` and `extension/manifest.json`, extracts shipped
+  function bodies and runs them through `new Function` against stubs, and
+  checks the manifest's injection and permission shape. No browser, bridge or
+  deck needed, so it runs in CI with the `tests/*.mjs` files.
 - live_probe.py — the Python driver behind test_live_e2e.mjs: `live <url>`
   reports liveness and the aired edge using sample_tool's own playlist parser;
   `sample <url> <start> <end> <cache>` calls
