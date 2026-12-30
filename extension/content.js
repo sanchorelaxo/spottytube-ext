@@ -302,10 +302,21 @@
       .dot.off { background: #e5484d; }
       .name { font-weight: 600; letter-spacing: .02em; }
       .ver { font-size: 10px; opacity: .45; }
-      .vid { margin-left: auto; font: 11px/1 ui-monospace, monospace; color: #8b93a1; }
+      /* The label is the page's hostname off YouTube, and a hostname has no
+         upper bound: as a flex item its min-content used to push the gear and
+         fold buttons past the panel's right edge, where the panel's
+         overflow:hidden clipped them -- and a collapsed panel with no fold
+         button can never be opened again. So the label gives way and the two
+         buttons never do. */
+      .vid {
+        margin-left: auto; min-width: 0; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap;
+        font: 11px/1 ui-monospace, monospace; color: #8b93a1;
+      }
       .fold {
         all: unset; cursor: pointer; color: #8b93a1; padding: 2px 4px;
         font-size: 15px; line-height: 1; border-radius: 4px;
+        flex: none;   /* after all:unset, which resets flex to 0 1 auto */
       }
       .fold:hover { color: #fff; background: #2a2e37; }
       /* minmax(0, 1fr): a long unbroken line (a folder path) wraps instead of
@@ -415,6 +426,7 @@
       .gear {
         all: unset; cursor: pointer; color: #8b93a1; padding: 2px 4px;
         font-size: 14px; line-height: 1; border-radius: 4px;
+        flex: none;   /* see .vid: the label shrinks, the buttons do not */
       }
       .gear:hover { color: #fff; background: #2a2e37; }
       .panel.settings {
@@ -661,7 +673,11 @@
     el.send.textContent = ui.busy ? "Working\u2026" : sendLabel();
     el.send.title = sendTitle();
 
-    el.vid.textContent = sourceLabel();
+    const label = sourceLabel();
+    el.vid.textContent = label;
+    // The bar's label can be ellipsized (a hostname is unbounded), so the full
+    // text is still readable on hover.
+    el.vid.title = label;
     el.panel.classList.toggle("collapsed", ui.collapsed);
     el.fold.innerHTML = ui.collapsed ? "+" : "&#8211;";
     el.bar.style.cursor = "";

@@ -157,7 +157,7 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
                 tests/test_widget_wiring.mjs \
-                tests/test_e2e_cdp.mjs                  # 153 node tests
+                tests/test_e2e_cdp.mjs                  # 154 node tests
 
 Live streams are transient, so the live end-to-end test is opt-in and finds
 its own stream on YouTube's live tab and Rumble's live listing (`node --test`
@@ -399,7 +399,10 @@ suites on Ubuntu and on Windows for every push and pull request.
   with the scrollbar hidden, pinned footer, viewport clamp, hidden fields
   left out), the live-stream wait (`liveEdge` reads a live player's seekable
   edge, `awaitBroadcast` holds the send until that edge is a whole segment
-  past the range end, and a range already aired is sent at once), the restart
+  past the range end, and a range already aired is sent at once), the bar's
+  layout (the hostname label gives way with an ellipsis while the gear and fold
+  buttons are fixed, so a long label cannot clip the fold control off the panel
+  and strand the widget collapsed), the restart
   flow (worker posts `/restart`, waits for health, re-syncs), the card list
   (the shipped `renderCards` offers Use or Set up per row, and `syncCards`
   offers a folder only when nothing else can take a sample) and the toolbar

@@ -1201,6 +1201,30 @@ test("a long folder path wraps inside the panel and the popup", () => {
   assert.match(popupHtml, /\.detail \{[^}]*overflow-wrap: anywhere/);
 });
 
+// Off YouTube the bar's label is the page's hostname, and a hostname is not
+// bounded: it is a flex item's min-content, so it used to push the two buttons
+// out of the 268px panel, where .panel's overflow:hidden clipped them. Losing
+// the fold button while collapsed leaves the widget with no way back -- which
+// is the "unusable, it stays collapsed" report from a non-YouTube page.
+// Measured in Chromium before the fix: "player.vimeo.com" put .fold at
+// right=277 and "media.some-very-long-cdn-hostname.example.com" at right=304,
+// both past the panel's right edge. The label must give way, the buttons must
+// not: min-width:0 plus an ellipsis on the label, flex:none on both buttons.
+test("a long hostname cannot push the fold button out of the bar", () => {
+  const vid = content.match(/\.vid \{[^}]*\}/);
+  assert.ok(vid, "the .vid label rule is gone");
+  assert.match(vid[0], /min-width: 0/);
+  assert.match(vid[0], /text-overflow: ellipsis/);
+  assert.match(vid[0], /white-space: nowrap/);
+  // all:unset resets flex, so each rule has to state it after that reset.
+  assert.match(content, /\.gear \{[^}]*flex: none/);
+  assert.match(content, /\.fold \{[^}]*flex: none/);
+  // A label that had to be cut is still readable: the bar's whole text goes on
+  // the element's title.
+  assert.match(content, /const label = sourceLabel\(\);[\s\S]{0,80}?el\.vid\.textContent = label;/);
+  assert.match(content, /el\.vid\.title = label;/);
+});
+
 test("the folder dialog is polled until it closes, then the status refreshes", () => {
   assert.match(background, /cardBrowse: \(\) => call\("\/cards\/browse", \{ method: "POST"/);
   assert.match(background, /cardForget: \(\) => call\("\/cards\/forget", \{ method: "POST"/);
