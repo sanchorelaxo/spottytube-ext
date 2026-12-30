@@ -9,6 +9,10 @@ suite is 644 measured with `discover -s tests -t .` (125 s, OK, 20 skips).
 Every task below was falsified by mutation before its commit; the mutation that
 was used is recorded next to the task.
 
+A follow-on round added the five negative controls the survey had deferred
+(see "Round three"): the module is now 59 tests and the whole suite 649
+(128 s, OK, 20 skips).
+
 ## Goal
 
 `tests/test_aural_effects.py` measures the delivered WAV for every setting that
@@ -403,19 +407,44 @@ Commit: `test(aural): pin dither as a no-op on the float path`.
 
 ## Finish
 
-- `python3 -m unittest discover -s tests -t .` from the repo root: **644 tests,
-  OK (skipped=20)** in 125 s.
-- `python3 -m unittest tests.test_aural_effects -v`: **54 tests, OK** in 28 s,
+- `python3 -m unittest discover -s tests -t .` from the repo root: **649 tests,
+  OK (skipped=20)** in 128 s.
+- `python3 -m unittest tests.test_aural_effects -v`: **59 tests, OK** in 29.6 s,
   up from 35 in 11 s. The time went into the 26 s loudnorm swell builds and the
   two-fixture seek comparison.
-- `docs/DEVELOPMENT.md` carries 54 and the new measurements in its module
+- `docs/DEVELOPMENT.md` carries 59 and the new measurements in its module
   bullet; the fixture inventory says 31 files, 15 MB.
 - The module docstring names the falsification rule and lists the mutations
-  that were run.
+  that were run, in both directions.
 
 Every claim above came from a command in this session. The mutations were
 restored each time and `git diff` on the touched tool came back empty before the
 commit that followed.
+
+## Round three: the five negative controls
+
+The survey's items 10-14 were kept out of the plan because each costs its own
+review. They are done, and they are the half of the suite that says what a
+setting does *not* do. One test per fixture, each where the setting lives.
+
+| Fixture | Test | What it pins | Measured | Mutation that reddens it |
+| --- | --- | --- | --- | --- |
+| cafe_bed | `TrimSilence.test_a_continuous_bed_is_not_trimmed` | a bed that never stops comes through whole | 14.0 s, -36.97 dBFS RMS and -38.58 dB in 300-3000 Hz both ways | trim threshold `-30dB` (13.898 s) and `-6dB` (silent sample, refused) |
+| hum_50hz_voice | `Denoise.test_the_highpass_takes_the_hum_and_the_denoiser_does_not` | a stationary tone is the highpass's job | hum band -28.95 off, -42.87 highpass, -28.97 afftdn | `afftdn` returns `highpass=f=120,afftdn` (13.91 dB moved) |
+| noise_bed_pink | `Denoise.test_denoise_leaves_noise_with_no_signal_where_it_was` | no speech, no floor to estimate: the output is the input | -23.26 to -23.29 dBFS, peak -10.24 to -10.08, -22.19 to -22.20 LUFS | `afftdn,volume=0.7` (3.12 dB moved) |
+| sweep_20_20k | `Filters.test_a_highpass_does_not_cut_the_top_band` | the highpass acts on the low end only | 6-16 kHz at -9.99 dB both ways | highpass term becomes `lowpass=f=<hz>` (band falls to -86.91) |
+| drums_free | `NoBpm.test_a_spurious_grid_does_not_trip_the_policy` | the policy counts beats, it does not judge music | 23 beats over 17 s, block builds, 13.177 s span, no warning | `MIN_BEATS = 24` (refused) |
+
+One claim was measured and thrown away: the symmetric low-octave control on the
+sweep. `band_rms_db` filters with two poles, so a 40-400 Hz reading on that
+fixture is dominated by leakage from the loud high frequencies; a lowpass
+pressed to 60 Hz moved it by 0.00 dB on 0-2 s and on 0-4 s. A bound that cannot
+move is not a control, so the test carries the treble half only and says why.
+
+Commits: `test(aural): five negative controls, one per fixture` (all five tests
+in one change, since they came from one design pass) and
+`docs: record the five negative controls`.
+
 
 ## Out of scope
 
@@ -424,7 +453,8 @@ commit that followed.
   to implement a real wrap crossfade or drop the choice; that is a code change,
   not a test.
 - Items 10-14 from the survey (negative controls on cafe_bed, hum_50hz_voice,
-  noise_bed_pink, sweep_20_20k, drums_free). Cheap, but each costs its own file
-  review; take them after this plan lands.
+  noise_bed_pink, sweep_20_20k, drums_free) are done; see "Round three" above.
+  The low-octave half of the sweep control stays out, with the measurement that
+  killed it.
 - `anlmdn` aural coverage: the bundled ffmpeg 9.0.1 aborts on it (5/5), so a
   test would fail for the wrapper's reason, not the pipeline's.

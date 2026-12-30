@@ -194,7 +194,7 @@ suites on Ubuntu and on Windows for every push and pull request.
   these filters lives in `tests/test_sample_tool.py`. One exception runs
   ffmpeg here: a model path with a drive colon, spaces, commas, brackets, a
   semicolon and a quote has to reach `arnndn` intact.
-- `tests/test_aural_effects.py` — 54 tests: what each setting does to the
+- `tests/test_aural_effects.py` — 59 tests: what each setting does to the
   sound, measured on the WAV that was actually delivered. Every assertion
   compares a sample built with the setting on against a control built from the
   same range with it off, because a level on its own says nothing: highpass
@@ -213,7 +213,14 @@ suites on Ubuntu and on Windows for every push and pull request.
   both cut_seek modes ship the same range at the same position, soxr changes
   the samples on a 44.1 kHz source and nothing on a 48 kHz one, dither is a
   deliberate no-op on the float path, and 84 s is the longest range any speed
-  can carry onto the 42 s deck. No browser and no CDP: `build_sample` takes a
+  can carry onto the 42 s deck. Five negative controls keep the settings from
+  being credited for work they do not do: the trim leaves a bed that never
+  stops exactly as long as it was (14.0 s both ways), a 120 Hz highpass takes
+  a stationary hum 13.9 dB down while afftdn leaves it within 0.02 dB, afftdn
+  moves pink noise it cannot fix by 0.03 dB, a 120 Hz highpass leaves the
+  sweep's 6-16 kHz band at -9.99 dB, and a fixtured drum solo with no steady
+  pulse still carries 23 aubio beats, so the strictest no-BPM policy builds
+  instead of refusing. No browser and no CDP: `build_sample` takes a
   local file, so the real cut chain, the real ffmpeg and the real aubio run,
   and only the card install is skipped. The material is a committed library
   under `tests/fixtures/audio/`
