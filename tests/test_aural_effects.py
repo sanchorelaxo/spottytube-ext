@@ -357,6 +357,19 @@ class TrimSilence(AuralBase):
         self.assertGreater(probe.first_nonsilent_s(samples, 48000), 1.5)
         self.assertAlmostEqual(probe.wav_seconds(path), 12.0, delta=0.05)
 
+    def test_a_higher_threshold_trims_more(self):
+        """The number is read, not merely switched: -40 cuts deeper than -50.
+
+        Measured 10.40 s at -50 and 9.88 s at -40. An implementation that
+        ignored the setting and used a constant would pass both tests above.
+        """
+        lengths = {}
+        for threshold in (-50, -40):
+            path = self.sample("voice_silence_padded", "0", "12",
+                               trim_silence=True, trim_threshold_db=threshold)
+            lengths[threshold] = probe.wav_seconds(path)
+        self.assertGreater(lengths[-50] - lengths[-40], 0.3, lengths)
+
 
 class Denoise(AuralBase):
     """noise_reduction takes the hiss out of a noisy recording.
