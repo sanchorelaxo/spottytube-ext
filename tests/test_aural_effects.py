@@ -17,6 +17,12 @@ Two rules keep the assertions honest:
   path runs here -- real ffmpeg, real aubio, the same float WAV re-header that
   the deck receives.
 
+A test that cannot fail is worse than no test, because it claims coverage. Every
+class here was checked by breaking the line it covers and watching it go red:
+dropping the resampler term, hardcoding the true-peak ceiling or the trim
+threshold, forcing one loudnorm mode, letting arnndn fall back to afftdn,
+shifting the accurate seek, and giving the dither term an integer output format.
+
 Fixtures live in ``tests/fixtures/audio`` and are described by its manifest,
 which ``tests/fixtures/audio/generate.py`` writes. Tests read the manifest and
 never import the generator.

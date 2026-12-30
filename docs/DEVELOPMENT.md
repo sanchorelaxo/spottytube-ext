@@ -194,7 +194,7 @@ suites on Ubuntu and on Windows for every push and pull request.
   these filters lives in `tests/test_sample_tool.py`. One exception runs
   ffmpeg here: a model path with a drive colon, spaces, commas, brackets, a
   semicolon and a quote has to reach `arnndn` intact.
-- `tests/test_aural_effects.py` — 35 tests: what each setting does to the
+- `tests/test_aural_effects.py` — 54 tests: what each setting does to the
   sound, measured on the WAV that was actually delivered. Every assertion
   compares a sample built with the setting on against a control built from the
   same range with it off, because a level on its own says nothing: highpass
@@ -204,10 +204,19 @@ suites on Ubuntu and on Windows for every push and pull request.
   length and holds 220 Hz while varispeed doubles the pitch, a de-click taper
   drops the first 20 ms more than 12 dB below the body, a padded beat cut keeps
   the lead-in it was asked for, loudnorm lands within 2.5 LU of its target, and
-  the true-peak ceiling holds -6 dBTP on a hot snare that otherwise peaks above
-  it. No browser and no CDP: `build_sample` takes a local file, so the real cut
-  chain, the real ffmpeg and the real aubio run, and only the card install is
-  skipped. The material is a committed library under `tests/fixtures/audio/`
+  the true-peak ceiling holds the number it was given on a hot snare that
+  otherwise peaks above it. The settings that only had an argv string to prove
+  them now have a measurement each: loudnorm's linear pass keeps the swell's
+  24.5 LU range while dynamic flattens it to 6.1, the rnnoise models take the
+  top band 18 dB down where afftdn manages 6 and are charged 13 dB of the
+  speech band for it, -40 on the trim threshold cuts 0.5 s deeper than -50,
+  both cut_seek modes ship the same range at the same position, soxr changes
+  the samples on a 44.1 kHz source and nothing on a 48 kHz one, dither is a
+  deliberate no-op on the float path, and 84 s is the longest range any speed
+  can carry onto the 42 s deck. No browser and no CDP: `build_sample` takes a
+  local file, so the real cut chain, the real ffmpeg and the real aubio run,
+  and only the card install is skipped. The material is a committed library
+  under `tests/fixtures/audio/`
   (31 files, 15 MB): ElevenLabs effects for texture, voice and real drums, plus
   deterministic renders for the cases an API will not promise (exact 120 BPM,
   digital silence, a DC offset, a 20 Hz-to-20 kHz sweep, a continuous 220 Hz

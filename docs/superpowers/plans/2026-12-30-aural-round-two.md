@@ -1,6 +1,13 @@
 # Plan: prove the nine settings the aural suite cannot currently falsify
 
-Status: accepted 2026-12-30. Author: Hermes Agent with rjodouin.
+Status: landed 2026-12-30. Author: Hermes Agent with rjodouin.
+
+Landed as 19 new tests: six new classes (CutCeiling, Resampler, CutSeek,
+Dither, DenoiseModels, LoudnessMode) plus a test each in TrimSilence and
+TruePeak. `tests/test_aural_effects.py` went from 35 to 54 tests, and the whole
+suite is 644 measured with `discover -s tests -t .` (125 s, OK, 20 skips).
+Every task below was falsified by mutation before its commit; the mutation that
+was used is recorded next to the task.
 
 ## Goal
 
@@ -211,10 +218,11 @@ class LoudnessMode(AuralBase):
 Verify: `python3 -m unittest tests.test_aural_effects.LoudnessMode -v`
 (3 tests, 3 builds of 26 s, ~2 s).
 
-Falsify: force `loudnorm_mode` to `"dynamic"` at its single read site in
-`tools/sample_tool.py` and watch `test_linear_keeps_the_dynamics` go red (LRA
-6.10 < 15). Then force `"linear"` and watch `test_dynamic_flattens_the_dynamics`
-go red (LRA 24.50 > 10). Restore.
+Falsify: force `audio_chain.needs_loudnorm_probe` to `return bool(loudnorm)`
+and watch `test_linear_keeps_the_dynamics` go red (LRA 6.10 against a >15
+expectation). Then force it to `return False` and watch
+`test_dynamic_flattens_the_dynamics` go red (LRA 24.50 against a <10
+expectation). Restore.
 
 Commit: `test(aural): prove loudnorm's linear and dynamic modes differ`.
 
@@ -385,25 +393,29 @@ class Dither(AuralBase):
 
 Verify: 1 test, 3 builds, ~1 s.
 
-Falsify: make the chain emit `aresample=dither_method=triangular` and force an
-integer conversion (a `-c:a pcm_s16le` on the delivered file would break the
-contract, so instead move the dither term in front of the resample in
-`cut_filters`). If that does not change the float bytes either, the honest
-outcome is a documented "this setting cannot be observed on the float path";
-record it in the docstring and leave the test as the pin. Do not invent a
-tolerance to make it look like a delta.
+Falsify: drop the term entirely and the first test goes red; give the term
+`:osf=s16` and the second goes red with three distinct digests
+(`a9d46229f8`, `448221e8`, `0e4efe8c`). That second mutation is the honest
+answer to "can this test fail": dither is observable the moment a quantiser
+exists, so the no-op belongs to the float delivery and not to the setting.
 
 Commit: `test(aural): pin dither as a no-op on the float path`.
 
 ## Finish
 
-- `python3 -m unittest discover -s tests -t . -v` from the repo root; record the
-  real count.
-- Update `docs/DEVELOPMENT.md`: the aural count (35 -> 45, or whatever the run
-  says), the fixture inventory, and one sentence per new class in the bullet
-  that describes the module.
-- `docs/DEVELOPMENT.md:197` and the module docstring both describe what the
-  suite proves; both get the new settings named.
+- `python3 -m unittest discover -s tests -t .` from the repo root: **644 tests,
+  OK (skipped=20)** in 125 s.
+- `python3 -m unittest tests.test_aural_effects -v`: **54 tests, OK** in 28 s,
+  up from 35 in 11 s. The time went into the 26 s loudnorm swell builds and the
+  two-fixture seek comparison.
+- `docs/DEVELOPMENT.md` carries 54 and the new measurements in its module
+  bullet; the fixture inventory says 31 files, 15 MB.
+- The module docstring names the falsification rule and lists the mutations
+  that were run.
+
+Every claim above came from a command in this session. The mutations were
+restored each time and `git diff` on the touched tool came back empty before the
+commit that followed.
 
 ## Out of scope
 
