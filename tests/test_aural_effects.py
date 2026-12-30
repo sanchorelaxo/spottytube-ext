@@ -196,6 +196,46 @@ class DeliveryContract(AuralBase):
                                    msg=f"{start}-{end}")
 
 
+class CutCeiling(AuralBase):
+    """84 s is the envelope: the longest range any speed fits on a 42 s deck.
+
+    Nothing asked this question before, because every source in the library was
+    shorter than the ceiling. ``bed_long_90s`` is long enough that a range can
+    sit on 84 s, just inside, or step over it.
+    """
+
+    def test_eighty_four_seconds_fits_a_doubled_range(self):
+        path = self.sample("bed_long_90s", "0", "84", speed=2.0,
+                           speed_method="atempo")
+        self.assertAlmostEqual(probe.wav_seconds(path), 42.0, delta=0.15)
+
+    def test_eighty_four_seconds_does_not_fit_at_normal_speed(self):
+        # The ceiling is an envelope, not a constant: 84 s is legal only
+        # because 2x can squeeze it onto the deck.
+        with self.assertRaises(ValueError) as caught:
+            self.build("bed_long_90s", "0", "84", speed=1.0)
+        self.assertIn("42s max", str(caught.exception))
+
+    def test_eighty_five_seconds_is_refused_whatever_the_speed(self):
+        with self.assertRaises(ValueError) as caught:
+            self.build("bed_long_90s", "0", "85", speed=2.0,
+                       speed_method="atempo")
+        self.assertIn("85s at 2x", str(caught.exception))
+
+    def test_the_library_refuses_a_range_past_the_raw_ceiling(self):
+        # The transport is not the only door: extract_segment is reachable on
+        # its own, and it has to refuse before ffmpeg is asked to decode a
+        # range no speed can carry. The number is absolute on purpose: a test
+        # written as RAW_CUT_CEILING + 1 would move with the constant and could
+        # never fail.
+        cfg = dict(sample_tool.st_settings.defaults())
+        source = str(FIXTURES / self.fixtures["bed_long_90s"]["file"])
+        with self.assertRaises(ValueError) as caught:
+            sample_tool.extract_segment(source, str(self.tmp / "raw.wav"),
+                                        0.0, 85.0, cfg=cfg)
+        self.assertIn("84s is the longest range", str(caught.exception))
+
+
 class Filters(AuralBase):
     """highpass and lowpass, measured as band energy lost against a control."""
 
