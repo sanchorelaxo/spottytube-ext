@@ -458,6 +458,14 @@ class TruePeak(AuralBase):
         path = self.sample("snare_hot_2x", "0", "12", true_peak=False)
         self.assertGreater(probe.true_peak_dbtp(path), -1.5)
 
+    def test_the_ceiling_is_the_number_you_asked_for(self):
+        """-6.0 is the schema minimum; a hardcoded ceiling would pass the pair above."""
+        for wanted in (-1.0, -3.0, -6.0):
+            path = self.sample("snare_hot_2x", "0", "12", true_peak=True,
+                               true_peak_dbtp=wanted)
+            self.assertAlmostEqual(probe.true_peak_dbtp(path), wanted,
+                                   delta=0.5, msg=f"asked {wanted}")
+
 
 class Speed(AuralBase):
     """atempo stretches time and leaves the pitch; varispeed moves both.
