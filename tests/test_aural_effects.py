@@ -388,6 +388,47 @@ class Denoise(AuralBase):
         self.assertAlmostEqual(vox_on, vox_off, delta=1.5)
 
 
+class DenoiseModels(AuralBase):
+    """The rnnoise model earns its place on hiss and is charged for the voice.
+
+    ``nr_model`` had no measured proof: the spectral denoiser was covered, the
+    three neural models were only proved as an argv string. On the same range
+    the model takes the top band 18 dB down where afftdn manages 6, and it
+    takes 13 dB of the speech band where afftdn takes none. Both halves are
+    asserted so a silent fallback to afftdn fails the first one.
+    """
+
+    RANGE = ("voice_noisy", "1", "9")
+
+    def _bands(self, **overrides):
+        path = self.sample(*self.RANGE, **overrides)
+        return (probe.band_rms_db(path, highpass=12000),
+                probe.band_rms_db(path, highpass=300, lowpass=3000))
+
+    def test_the_model_beats_the_spectral_denoiser(self):
+        model_hiss, _ = self._bands(noise_reduction=True, nr_method="arnndn",
+                                    nr_model="bd")
+        spectral_hiss, _ = self._bands(noise_reduction=True, nr_method="afftdn")
+        self.assertLess(model_hiss, spectral_hiss - 8.0,
+                        f"model {model_hiss:.1f} vs spectral {spectral_hiss:.1f}")
+
+    def test_the_model_takes_more_of_the_voice_than_afftdn_does(self):
+        off_vox = self._bands(noise_reduction=False)[1]
+        spectral_vox = self._bands(noise_reduction=True, nr_method="afftdn")[1]
+        model_vox = self._bands(noise_reduction=True, nr_method="arnndn",
+                                nr_model="bd")[1]
+        self.assertAlmostEqual(spectral_vox, off_vox, delta=1.5)
+        self.assertGreater(off_vox - model_vox, 8.0,
+                           f"voice fell {off_vox - model_vox:.1f} dB")
+
+    def test_a_model_less_arnndn_is_refused_by_name(self):
+        # The half a user hits first, and the reason the model list exists.
+        with self.assertRaises(ValueError) as caught:
+            self.build(*self.RANGE, noise_reduction=True, nr_method="arnndn",
+                       nr_model="")
+        self.assertIn("rnnoise model", str(caught.exception))
+
+
 class Loudness(AuralBase):
     """loudnorm reaches the target it was given, not merely some level."""
 
