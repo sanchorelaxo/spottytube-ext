@@ -334,6 +334,10 @@ def resample_filter(cfg):
     and dither only changes the samples when the bit depth drops, so on the
     shipped 48 kHz float stereo output the term is byte-for-byte a no-op. The
     term is real; the audible effect is not, and no test claims one.
+    ``tests/test_aural_effects.py::Dither`` pins both halves: the term reaches
+    the graph, and the delivered bytes do not move. Give this term an integer
+    output format and that test goes red on three different digests, which is
+    what says the no-op is the float delivery and not the setting.
     """
     options = []
     if str(cfg.get("resampler", "swr")) != "swr":

@@ -301,6 +301,32 @@ class CutSeek(AuralBase):
             self.assertAlmostEqual(fast, accurate, delta=0.03, msg=ident)
 
 
+class Dither(AuralBase):
+    """Dither is a no-op on the float path, and that is the promised behaviour.
+
+    The term is real -- ``aresample=dither_method=...`` reaches the graph -- but
+    this tool always ships float32 PCM, and dither only changes samples when the
+    bit depth drops. Measured: none, triangular and triangular_hp deliver the
+    same bytes. The pin is here so the day someone moves dither onto an integer
+    delivery path, or applies the chain twice, it is caught rather than shipped
+    as a silent level change.
+    """
+
+    def test_the_dither_term_reaches_the_graph(self):
+        for choice in ("triangular", "triangular_hp"):
+            term = sample_tool.ac.resample_filter({"resampler": "swr",
+                                                   "dither": choice})
+            self.assertIn(f"dither_method={choice}", term)
+
+    def test_dither_does_not_touch_the_float_output(self):
+        digests = {}
+        for choice in ("none", "triangular", "triangular_hp"):
+            path = self.sample("drums_120_straight", "0", "6", dither=choice)
+            digests[choice] = sample_tool.hashlib.sha256(
+                probe.decode(path).tobytes()).hexdigest()
+        self.assertEqual(len(set(digests.values())), 1, digests)
+
+
 class Filters(AuralBase):
     """highpass and lowpass, measured as band energy lost against a control."""
 
