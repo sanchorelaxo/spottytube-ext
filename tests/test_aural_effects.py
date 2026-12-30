@@ -236,6 +236,42 @@ class CutCeiling(AuralBase):
         self.assertIn("84s is the longest range", str(caught.exception))
 
 
+class Resampler(AuralBase):
+    """The choice changes the samples, and only where a conversion happens.
+
+    Every other fixture is 44.1 kHz, so the cut always converts. ``tone_48k_440``
+    is already at the deck's rate, which makes the pair a no-op there -- and
+    that no-op is what proves the difference above it is the resampler and not
+    some other term in the chain.
+    """
+
+    def _pcm(self, path):
+        return sample_tool.hashlib.sha256(probe.decode(path).tobytes()).hexdigest()
+
+    def test_soxr_changes_the_delivered_samples(self):
+        swr = self._pcm(self.sample("sine_220_continuous", "0", "3",
+                                    resampler="swr"))
+        soxr = self._pcm(self.sample("sine_220_continuous", "0", "3",
+                                     resampler="soxr"))
+        self.assertNotEqual(swr, soxr)
+
+    def test_the_kernel_does_not_change_the_level(self):
+        # A resampler that alters gain is a different bug from one that alters
+        # ringing, so the peak is measured separately from the bytes.
+        peaks = [probe.true_peak_dbtp(self.sample("sine_220_continuous", "0", "3",
+                                                 resampler=choice))
+                 for choice in ("swr", "soxr")]
+        self.assertAlmostEqual(peaks[0], peaks[1], delta=0.5, msg=str(peaks))
+
+    def test_a_48k_source_makes_the_choice_a_no_op(self):
+        """The control for the test above, on the only source where it is one."""
+        self.assertEqual(self.fixtures["tone_48k_440"]["sample_rate"], 48000)
+        digests = {choice: self._pcm(self.sample("tone_48k_440", "0", "3",
+                                                 resampler=choice))
+                   for choice in ("swr", "soxr")}
+        self.assertEqual(len(set(digests.values())), 1, digests)
+
+
 class Filters(AuralBase):
     """highpass and lowpass, measured as band energy lost against a control."""
 
@@ -378,6 +414,35 @@ class Loudness(AuralBase):
         path = self.sample("dynamics_swell", "0", "26", loudnorm=False)
         source = probe.loudness(FIXTURES / self.fixtures["dynamics_swell"]["file"])
         self.assertAlmostEqual(probe.loudness(path)["i"], source["i"], delta=2.0)
+
+
+class LoudnessMode(AuralBase):
+    """Linear keeps the dynamics, dynamic flattens them, both hit the target.
+
+    Linear is a two-pass promise: measure the range, then correct against the
+    measurement. The level is not what separates the modes -- the loudness
+    range is, and it is the half a silent fallback to one pass would break.
+    """
+
+    RANGE = ("dynamics_swell", "0", "26")
+    TARGET = -23.0
+
+    def _measured(self, mode):
+        path = self.sample(*self.RANGE, loudnorm=True, loudnorm_i=self.TARGET,
+                           loudnorm_mode=mode)
+        return probe.loudness(path)
+
+    def test_linear_keeps_the_dynamics(self):
+        # Measured 24.5 LRA linear against 6.10 dynamic.
+        self.assertGreater(self._measured("linear")["lra"], 15.0)
+
+    def test_dynamic_flattens_the_dynamics(self):
+        self.assertLess(self._measured("dynamic")["lra"], 10.0)
+
+    def test_both_modes_reach_the_target(self):
+        for mode in ("linear", "dynamic"):
+            self.assertAlmostEqual(self._measured(mode)["i"], self.TARGET,
+                                   delta=2.5, msg=mode)
 
 
 class TruePeak(AuralBase):

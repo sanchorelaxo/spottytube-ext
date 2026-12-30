@@ -112,10 +112,15 @@ Verify: `python3 -m unittest tests.test_aural_effects.CutCeiling -v` (4 tests,
 one real ffmpeg build + three early refusals, under 2 s).
 
 Falsify: raise `RAW_CUT_CEILING` to `86.0` in `tools/sample_tool.py:94` and
-widen `MAX_SPEED` reasoning is not needed; the third and fourth tests must go
-red (`85s at 2x` would then ship 42.5 s inside an 86 s envelope, so the deck
-check is what refuses it). Then lower `MAX_LOOP_SECONDS` to 41.0 and watch
-`test_eighty_four_seconds_fits_a_doubled_range` go red. Restore both.
+watch `test_the_library_refuses_a_range_past_the_raw_ceiling` go red
+(`ValueError not raised`: 85 s now fits the envelope and ffmpeg is asked for
+it). The transport test stays green, because there the deck's 42 s is what
+refuses. Then lower `MAX_LOOP_SECONDS` to 41.0 and watch the fit test error and
+both refusal tests go red on their message. Restore both.
+
+Learned the hard way: the refusal test was first written as
+`RAW_CUT_CEILING + 1.0`, which moves with the constant and stayed green when
+the ceiling was raised. A pin on a limit has to name the limit.
 
 Commit: `test(aural): prove the 84 s raw cut ceiling`.
 
@@ -160,10 +165,14 @@ class Resampler(AuralBase):
 Verify: `python3 -m unittest tests.test_aural_effects.Resampler -v` (3 tests,
 4 builds, ~1.5 s).
 
-Falsify: in `tools/audio_chain.py`, make `soxr` emit the same thing as `swr`
-(drop the branch) and watch `test_soxr_changes_the_delivered_samples` go red
-while the no-op test stays green. Then make `swr` emit `soxr`'s term and watch
-the no-op test go red. Restore.
+Falsify: drop the `resampler=soxr` term entirely (both choices fall back to the
+default swr kernel) and watch `test_soxr_changes_the_delivered_samples` go red.
+Then give the soxr branch a `volume=0.9` and watch the level test and the 48 kHz
+no-op test go red together, which is what proves the no-op assertion can fail.
+
+Learned the hard way: flipping the condition so `swr` gets the soxr kernel and
+`soxr` gets none leaves the pair still different, so the first test stays green.
+A mutation that only swaps two branches tests nothing; the term has to vanish.
 
 Commit: `test(aural): prove the resampler choice, with a 48 kHz control`.
 
