@@ -272,6 +272,35 @@ class Resampler(AuralBase):
         self.assertEqual(len(set(digests.values())), 1, digests)
 
 
+class CutSeek(AuralBase):
+    """A seek mode changes the decoder path, not the position or the length.
+
+    Fast seeks on the container's index and accurate decodes from the file
+    start, so the two are not byte-identical and must not be asserted as such:
+    measured correlation 0.9976 on the m4a and 1.0000 on the wav. What has to
+    hold is that the same range arrives at the same place.
+    """
+
+    CASES = (("train_pass", "4", "10"), ("drums_120_straight", "0", "6"))
+
+    def test_both_modes_ship_the_same_position(self):
+        for ident, start, end in self.CASES:
+            fast = probe.decode(self.sample(ident, start, end, cut_seek="fast"))
+            accurate = probe.decode(self.sample(ident, start, end,
+                                                cut_seek="accurate"))
+            offset, correlation = probe.best_offset(fast, accurate, 48000)
+            self.assertAlmostEqual(offset, 0.0, delta=0.01, msg=ident)
+            self.assertGreater(correlation, 0.95, f"{ident}: {correlation:.4f}")
+
+    def test_both_modes_ship_the_same_length(self):
+        for ident, start, end in self.CASES:
+            fast = probe.wav_seconds(self.sample(ident, start, end,
+                                                 cut_seek="fast"))
+            accurate = probe.wav_seconds(self.sample(ident, start, end,
+                                                     cut_seek="accurate"))
+            self.assertAlmostEqual(fast, accurate, delta=0.03, msg=ident)
+
+
 class Filters(AuralBase):
     """highpass and lowpass, measured as band energy lost against a control."""
 
