@@ -656,5 +656,56 @@ class TestCliHelpMatchesSchema(unittest.TestCase):
         self.assertNotIn("default from settings: bestaudio)", self.src)
 
 
+class TestWidgetUrlAutostart(unittest.TestCase):
+    """The link-time autostart is a widget-scope box that ships off.
+
+    It only seeds an empty selection when a page opens, so the default must
+    leave an ordinary tab alone and the row must reach the panel from the
+    schema with no edit to extension/content.js.
+    """
+
+    def test_the_box_is_a_widget_checkbox_that_ships_off(self):
+        field = st.FIELDS["url_autostart"]
+        self.assertEqual(field["section"], "widget")
+        self.assertEqual(field["scope"], "widget")
+        self.assertEqual(field["control"], "checkbox")
+        self.assertIs(field["default"], False)
+        self.assertIs(st.defaults()["url_autostart"], False)
+
+    def test_the_value_round_trips_through_validate(self):
+        merged, errors = st.validate({"url_autostart": True}, base=st.defaults())
+        self.assertEqual(errors, [])
+        self.assertIs(merged["url_autostart"], True)
+
+
+class TestWidgetSnapOnload(unittest.TestCase):
+    """Adopting the player's own rate at load is a widget-scope box, off by
+    default.
+
+    A rate left in the widget from another tab otherwise survives into a page
+    that starts at the site's own default, and the sample is cut at the wrong
+    speed. With the box on, the first rate the page reports is adopted, once,
+    as if SNAP TO PLAYER had been clicked.
+    """
+
+    def test_the_box_is_a_widget_checkbox_that_ships_off(self):
+        field = st.FIELDS["snap_onload"]
+        self.assertEqual(field["section"], "widget")
+        self.assertEqual(field["scope"], "widget")
+        self.assertEqual(field["control"], "checkbox")
+        self.assertIs(field["default"], False)
+        self.assertIs(st.defaults()["snap_onload"], False)
+
+    def test_the_value_round_trips_through_validate(self):
+        merged, errors = st.validate({"snap_onload": True}, base=st.defaults())
+        self.assertEqual(errors, [])
+        self.assertIs(merged["snap_onload"], True)
+
+    def test_the_help_says_what_it_adopts_and_that_it_runs_once(self):
+        help_text = st.FIELDS["snap_onload"]["help"].lower()
+        self.assertIn("player", help_text)
+        self.assertIn("once", help_text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

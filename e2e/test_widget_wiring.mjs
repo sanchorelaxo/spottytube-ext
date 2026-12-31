@@ -149,10 +149,10 @@ test("the 42s cap is on stored seconds, and every click carries the speed", () =
   // heard at 1.5x is a 42s sample, and the deck limit judges stored seconds.
   assert.doesNotMatch(content, /Boolean\(s\.overLimit\)/);
   assert.match(content, /stored > MAX_LOOP \+ 1e-9/);
-  // Both clicks into the pair (manual tap and auto-end) pass the heard
-  // speed, so the state machine judges the same seconds the deck will.
-  // The auto-end click goes through clampOutPoint first, then sp.speed.
-  assert.equal((content.match(/pair\.click\(at, rate\.state\(\)\.speed\)/g) || []).length, 1);
+  // Every click into the pair passes the heard speed, so the state machine
+  // judges the same seconds the deck will: the manual tap, the link's seed at
+  // page load, and the auto-end click after clampOutPoint.
+  assert.equal((content.match(/pair\.click\(at, rate\.state\(\)\.speed\)/g) || []).length, 2);
   assert.equal((content.match(/pair\.click\(at, sp\.speed\)/g) || []).length, 1);
   assert.doesNotMatch(content, /pair\.click\(at\)/);
   // The send gate re-checks the stored length, not the raw-range flag.
@@ -1696,4 +1696,343 @@ test("the panel waits for the broadcast before asking the bridge", () => {
   const wait = send.indexOf("awaitBroadcast(s.end)");
   assert.ok(wait !== -1, "the send handler must call awaitBroadcast");
   assert.ok(wait < asked, "the wait must happen before the sample request");
+});
+
+// A shared link can name the second to start sampling from. YouTube and
+// Facebook write it as t= (seconds, 1m30s or 1:30), Rumble and YouTube embeds
+// as start=, Vimeo in the hash as #t=. x.com hands out an opaque share token in
+// t= and TikTok the same in _t=, so a value that is not a time must read as no
+// time at all -- otherwise a share link would land the in-point at nonsense.
+test("a link time is read from t= and start=, never from a share token", () => {
+  const read = new Function(
+    extract("parseLinkTime") + "\n" + extract("linkStartSeconds") + "\nreturn linkStartSeconds;"
+  )();
+  assert.equal(read("https://www.youtube.com/watch?v=abc&t=90"), 90);
+  assert.equal(read("https://youtu.be/abc?t=1m30s"), 90);
+  assert.equal(read("https://www.youtube.com/watch?v=abc#t=1m30s"), 90);
+  assert.equal(read("https://www.youtube.com/embed/abc?start=90"), 90);
+  assert.equal(read("https://rumble.com/v1abc-title.html?start=38"), 38);
+  assert.equal(read("https://vimeo.com/81400335#t=1m2s"), 62);
+  assert.equal(read("https://www.facebook.com/someone/videos/123/?t=22"), 22);
+  assert.equal(read("https://www.youtube.com/watch?v=abc&t=1%3A30"), 90);
+  assert.equal(read("https://www.youtube.com/watch?v=abc&t=1h2m3s"), 3723);
+  // Rumble and Twitch also take a bare fragment or an h/m form.
+  assert.equal(read("https://rumble.com/v1abc-title.html#5m30s"), 330);
+  assert.equal(read("https://www.twitch.tv/videos/123?t=01h00m"), 3600);
+  // Nothing to start from: a plain link, a zero and the share tokens.
+  assert.equal(read("https://www.youtube.com/watch?v=abc"), null);
+  assert.equal(read("https://example.com/post#12345"), null);
+  assert.equal(read("https://example.com/post#comments"), null);
+  assert.equal(read("https://www.youtube.com/watch?v=abc&t=0"), null);
+  assert.equal(read("https://x.com/someone/status/123?s=46&t=AbCdEf-12345_xyz"), null);
+  assert.equal(read("https://www.tiktok.com/@a/video/7300?_r=1&_t=8hXyZabc123"), null);
+  assert.equal(read("https://vimeo.com/81400335#t=banana"), null);
+  assert.equal(read(""), null);
+});
+
+test("a YouTube data update on the same page keeps the link's in-point", () => {
+  const build = (key) => {
+    const ui = { shown: true, pairKey: null };
+    const log = { resets: 0, disarms: 0, renders: 0, status: [], refreshes: 0 };
+    const fn = new Function(
+      "ui", "pair", "countdown", "render", "setStatus", "refreshStatus", "pageKey",
+      extract("onNavigate") + "\nreturn onNavigate;"
+    )(
+      ui,
+      { reset: () => { log.resets++; } },
+      { disarm: () => { log.disarms++; } },
+      () => { log.renders++; },
+      (text) => { log.status.push(text); },
+      () => { log.refreshes++; },
+      () => key
+    );
+    return { fn, ui, log };
+  };
+
+  // The script seeds the link's time at load; YouTube then reports its own
+  // player data for the page it just finished loading. The reset has to key off
+  // the page identity changing, not off the event arriving, or the in-point is
+  // wiped a split-second after it appears.
+  const seeded = build("dqXPT7TqaYw");
+  seeded.ui.pairKey = "dqXPT7TqaYw";
+  seeded.fn();
+  assert.equal(seeded.log.resets, 0, "same page: the seeded in-point survives");
+  assert.equal(seeded.log.disarms, 0);
+  assert.equal(seeded.log.renders, 0, "same page: nothing to redraw");
+  assert.equal(seeded.log.refreshes, 1, "the status is still refreshed");
+
+  // A real navigation still clears the pair and remembers the new page.
+  const moved = build("brandNewVideo");
+  moved.ui.pairKey = "dqXPT7TqaYw";
+  moved.fn();
+  assert.equal(moved.log.resets, 1);
+  assert.equal(moved.log.disarms, 1);
+  assert.equal(moved.log.renders, 1);
+  assert.deepEqual(moved.log.status, [""]);
+  assert.equal(moved.ui.pairKey, "brandNewVideo");
+
+  // The first report after a load that seeded nothing still takes the page over.
+  const fresh = build("dqXPT7TqaYw");
+  fresh.fn();
+  assert.equal(fresh.log.resets, 1);
+  assert.equal(fresh.ui.pairKey, "dqXPT7TqaYw");
+});
+
+test("the link's time starts the selection once, and never over a picked in-point", () => {
+  const build = ({ href, picked = null, duration = 300, linkTime = 90 }) => {
+    const ui = { urlStartDone: false };
+    const log = { clicks: [], armed: null, renders: 0, status: [] };
+    const video = { duration, currentTime: 0 };
+    const pair = {
+      state: () => ({ start: picked }),
+      click(at) { log.clicks.push(at); return { action: "start", start: at }; }
+    };
+    const fn = new Function(
+      "cfg", "ui", "location", "findVideo", "pair", "rate",
+      "syncCountdown", "render", "setStatus", "fmt", "linkStartSeconds", "pageKey",
+      extract("autostartFromLink") + "\nreturn autostartFromLink;"
+    )(
+      undefined, ui, { href }, () => video, pair,
+      { state: () => ({ speed: 1 }) },
+      (action) => { log.armed = action; },
+      () => { log.renders++; },
+      (text) => { log.status.push(text); },
+      (s) => `${s}s`,
+      () => linkTime,
+      () => "dqXPT7TqaYw"
+    );
+    return { fn, ui, log, video };
+  };
+
+  const off = build({ href: "https://www.youtube.com/watch?v=abc&t=90" });
+  assert.equal(off.fn({ url_autostart: false }), false);
+  assert.equal(off.log.clicks.length, 0, "the box ships off and off must stay silent");
+  assert.equal(off.ui.urlStartDone, false,
+               "a remembered off settles nothing: the box may have been ticked since");
+  assert.equal(off.fn({ url_autostart: false }, true), false);
+  assert.equal(off.ui.urlStartDone, true, "the bridge's own answer decides");
+
+  // A remembered on does not seed by itself either: it may have been switched
+  // off since, and a rate/selection is only moved once the answer is current.
+  const remembered = build({ href: "https://www.youtube.com/watch?v=abc&t=90" });
+  assert.equal(remembered.fn({ url_autostart: true }), false);
+  assert.equal(remembered.ui.urlStartDone, false, "the cache waits for the bridge");
+  assert.equal(remembered.log.clicks.length, 0);
+  assert.equal(remembered.video.currentTime, 0);
+
+  // An install cached before this key existed leaves the decision to the fresh
+  // schema the bridge sends next; the feature must not be dead for that session.
+  const upgraded = build({ href: "https://www.youtube.com/watch?v=abc&t=90" });
+  assert.equal(upgraded.fn({}), false);
+  assert.equal(upgraded.ui.urlStartDone, false);
+  assert.equal(upgraded.fn({ url_autostart: true }, true), true);
+  assert.deepEqual(upgraded.log.clicks, [90]);
+  assert.equal(upgraded.video.currentTime, 90, "the player follows the link too");
+  assert.equal(upgraded.log.armed, "start", "the countdown runs as after SET START");
+  assert.equal(upgraded.log.renders, 1);
+  assert.match(upgraded.log.status.join(" "), /in-point 90s from the link/);
+  assert.equal(upgraded.ui.pairKey, "dqXPT7TqaYw",
+               "the seed claims the page it landed on");
+  assert.equal(upgraded.fn({ url_autostart: true }, true), false, "once per page load");
+  assert.deepEqual(upgraded.log.clicks, [90]);
+
+  const picked = build({ href: "https://www.youtube.com/watch?v=abc&t=90", picked: 12 });
+  assert.equal(picked.fn({ url_autostart: true }, true), false);
+  assert.equal(picked.log.clicks.length, 0, "a user's in-point is never overridden");
+
+  const noTime = build({ href: "https://www.youtube.com/watch?v=abc", linkTime: null });
+  assert.equal(noTime.fn({ url_autostart: true }, true), false);
+  assert.equal(noTime.log.clicks.length, 0);
+
+  const past = build({ href: "https://www.youtube.com/watch?v=abc&t=90", duration: 60 });
+  assert.equal(past.fn({ url_autostart: true }, true), false);
+  assert.equal(past.log.clicks.length, 0, "a time past the end names no frame");
+});
+
+test("the link is read at page load, not on in-page navigation", () => {
+  assert.ok(content.includes("autostartFromLink(cached)"),
+            "the cached settings are offered at startup");
+  assert.match(content, /autostartFromLink\(reply\.settings, true\)/,
+               "the fresh schema must reach it when the cache predates the key, and may settle it");
+  const at = content.indexOf("function onNavigate");
+  const nav = content.slice(at, at + 600);
+  assert.ok(at !== -1);
+  assert.doesNotMatch(nav, /autostartFromLink/,
+                      "a YouTube SPA navigation is not a page load");
+});
+
+test("the player's own rate is adopted once at load, as if snap was clicked", () => {
+  const build = ({ cfg, player = 1, snap = false, speed = 1.5, done = false, fresh }) => {
+    const ui = { snapDone: done };
+    const log = { renders: 0, persists: 0, status: [], calls: [] };
+    const state = { snap, speed, player: null };
+    const rate = {
+      state: () => ({ snap: state.snap, speed: state.speed, player: state.player,
+                      label: `${state.speed.toFixed(2)}x` }),
+      follow: (r) => {
+        log.calls.push(`follow:${r}`);
+        state.player = r;
+        if (!state.snap) return false;
+        state.speed = r;
+        return true;
+      },
+      toggleSnap: (r) => {
+        log.calls.push(`toggle:${r}`);
+        if (state.snap) { state.snap = false; return false; }
+        state.snap = true;
+        if (r != null) state.speed = r;
+        return true;
+      },
+    };
+    const impl = new Function(
+      "cfg", "ui", "playerRate", "rate", "render", "persist", "setStatus",
+      extract("autosnapFromPlayer") + "\nreturn autosnapFromPlayer;"
+    )(cfg, ui, () => player, rate, () => { log.renders++; }, () => { log.persists++; },
+      (text) => { log.status.push(text); });
+    return { fn: () => impl(cfg, fresh), ui, log, state };
+  };
+
+  // The case the box exists for: last tab left the widget at 1.5x, this page
+  // starts at 1.0x, so the leftover must not survive into the sample.
+  const fresh = build({ cfg: { snap_onload: true }, player: 1, speed: 1.5, fresh: true });
+  assert.equal(fresh.fn(), true);
+  assert.equal(fresh.state.snap, true, "snap goes on");
+  assert.equal(fresh.state.speed, 1, "the page's rate wins over the leftover");
+  assert.equal(fresh.log.renders, 1);
+  assert.equal(fresh.log.persists, 1);
+  assert.match(fresh.log.status.join(" "), /1\.00x/);
+  assert.equal(fresh.ui.snapDone, true, "it never runs twice");
+
+  // Second call on the same load, after the user moved the slider: hands off.
+  const again = build({ cfg: { snap_onload: true }, player: 1, speed: 1.5, done: true, fresh: true });
+  assert.equal(again.fn(), false);
+  assert.equal(again.log.renders, 0);
+  assert.equal(again.state.speed, 1.5, "a rate picked after the load is kept");
+
+  // No player yet: nothing happens and the attempt is not spent, so the rate
+  // poll can try again once the element shows up.
+  const late = build({ cfg: { snap_onload: true }, player: null, speed: 1.5, fresh: true });
+  assert.equal(late.fn(), false);
+  assert.equal(late.ui.snapDone, false, "a player-less moment is not the load");
+  assert.equal(late.state.speed, 1.5);
+
+  // Box off: the persisted rate and snap state stand, exactly as today.
+  const cachedOff = build({ cfg: { snap_onload: false }, player: 1, speed: 1.5 });
+  assert.equal(cachedOff.fn(), false);
+  assert.equal(cachedOff.ui.snapDone, false,
+               "a remembered off may be stale, so it settles nothing");
+  const off = build({ cfg: { snap_onload: false }, player: 1, speed: 1.5, fresh: true });
+  assert.equal(off.fn(), false);
+  assert.equal(off.ui.snapDone, true, "the bridge's own off is answered once");
+  assert.equal(off.state.snap, false);
+
+  // A remembered on waits for the bridge too: it may have been switched off
+  // since, and showing the page's rate would be a change nobody asked for.
+  const cachedOn = build({ cfg: { snap_onload: true }, player: 1, speed: 1.5 });
+  assert.equal(cachedOn.fn(), false);
+  assert.equal(cachedOn.ui.snapDone, false, "the cache waits for the bridge");
+  assert.equal(cachedOn.state.snap, false);
+  assert.equal(cachedOn.state.speed, 1.5);
+  assert.equal(off.state.speed, 1.5);
+
+  // A cache written before the key existed must not spend the one shot.
+  const stale = build({ cfg: { speed_default: 1 }, player: 1, speed: 1.5 });
+  assert.equal(stale.fn(), false);
+  assert.equal(stale.ui.snapDone, false, "the fresh payload still gets its turn");
+
+  // Already snapped but holding a stale rate: adopted, not toggled off.
+  const on = build({ cfg: { snap_onload: true }, player: 1, snap: true, speed: 1.5, fresh: true });
+  assert.equal(on.fn(), true);
+  assert.equal(on.state.snap, true);
+  assert.equal(on.state.speed, 1);
+});
+
+test("a rate carried from another tab gives way to the rate this page runs at", () => {
+  const build = ({ offered = 1, speed = 1.55, snap = false, done = false, restored = true }) => {
+    const ui = { carriedDone: done, restored };
+    const log = { renders: 0, persists: 0, status: [], calls: [] };
+    const state = { snap, speed, player: null };
+    const rate = {
+      state: () => ({ snap: state.snap, speed: state.speed, player: state.player,
+                      label: state.speed.toFixed(2) + "x" }),
+      follow: (r) => {
+        log.calls.push("follow:" + r);
+        state.player = r;
+        if (!state.snap) return false;
+        state.speed = r;
+        return true;
+      },
+      toggleSnap: (r) => {
+        log.calls.push("toggle:" + r);
+        if (state.snap) { state.snap = false; return false; }
+        state.snap = true;
+        if (r != null) state.speed = r;
+        return true;
+      },
+    };
+    const impl = new Function(
+      "ui", "rate", "render", "persist", "setStatus",
+      extract("settleCarriedSpeed") + "\nreturn settleCarriedSpeed;"
+    )(ui, rate, () => { log.renders++; }, () => { log.persists++; },
+      (text) => { log.status.push(text); });
+    return { fn: () => impl(offered), ui, log, state };
+  };
+
+  // The reported edge case: YouTube left the widget at 1.55x while this page
+  // runs at 1.0x. Sampling at 1.55x would retime a take heard at 1.0x, so the
+  // page wins even with the box off.
+  const carried = build({ offered: 1, speed: 1.55 });
+  assert.equal(carried.fn(), true);
+  assert.equal(carried.state.snap, true, "it snaps, like the button");
+  assert.equal(carried.state.speed, 1, "the rate this page runs at");
+  assert.equal(carried.log.renders, 1);
+  assert.equal(carried.log.persists, 1);
+  assert.match(carried.log.status.join(" "), /1\.55x/);
+  assert.match(carried.log.status.join(" "), /1\.00x/);
+  assert.equal(carried.ui.carriedDone, true, "one page load, one correction");
+
+  // A rate the page already runs at is not a leftover to correct.
+  const matches = build({ offered: 1, speed: 1 });
+  assert.equal(matches.fn(), false);
+  assert.equal(matches.state.snap, false, "nothing is turned on for a no-op");
+  assert.equal(matches.log.renders, 0);
+  assert.equal(matches.log.persists, 0);
+  assert.equal(matches.ui.carriedDone, true, "there is nothing left to watch for");
+
+  // A slider move in the load moment answers it, the same as the snap click.
+  const picked = build({ offered: 1, speed: 1.55, done: true });
+  assert.equal(picked.fn(), false);
+  assert.equal(picked.state.speed, 1.55, "a rate picked here is kept");
+
+  // Nothing to do while following the player: the rate poll already copies it.
+  const following = build({ offered: 1, speed: 1.55, snap: true });
+  assert.equal(following.fn(), false);
+  assert.equal(following.log.calls.length, 0);
+
+  // The poll can call this while the player is still missing; that moment is
+  // not an answer and must not burn the correction.
+  const noPlayer = build({ offered: null, speed: 1.55 });
+  assert.equal(noPlayer.fn(), false);
+  assert.equal(noPlayer.ui.carriedDone, false);
+
+  // The rate poll can beat the saved state out of chrome.storage. Reading the
+  // slider then compares the default 1.00x against the player, sees a match and
+  // spends the correction before the carried 1.55x has even loaded.
+  const early = build({ offered: 1, speed: 1, restored: false });
+  assert.equal(early.fn(), false);
+  assert.equal(early.ui.carriedDone, false, "the default is not the saved rate");
+});
+
+
+test("the snap toggle and the slider end the one shot at load", () => {
+  // A user who unsnaps or moves the slider in the first second must not have
+  // the load's own answer land on top of that choice.
+  const snapAt = content.indexOf('el.snap.addEventListener');
+  const snapBody = content.slice(snapAt, snapAt + 400);
+  assert.match(snapBody, /snapDone = true/, "a snap click answers the load");
+  const sliderAt = content.indexOf('el.speed.addEventListener');
+  const sliderBody = content.slice(sliderAt, sliderAt + 400);
+  assert.match(sliderBody, /snapDone = true/, "a slider move answers the load");
+  assert.match(content, /autosnapFromPlayer\(ui\.cfg, ui\.cfgLive\)/,
+               "the rate poll retries while the player is still missing, and only a live answer may act");
 });

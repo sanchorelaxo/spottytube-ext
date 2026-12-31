@@ -30,6 +30,29 @@ popup and long-source downloads. Install and settings live in
   so. A manual SET END is never trimmed: over the cap it is flagged instead.
   Picking an out-point, holding to reset, or moving to another video stops
   the count.
+- **Start from the link's time** (Settings, Widget) makes that first click for
+  you when the page you opened names a second in its own address: the player
+  seeks there and the in-point is placed, so the countdown starts and the take
+  ends itself while you play on. YouTube and Facebook write the time as `t=`,
+  Rumble and YouTube embeds as `start=`, Vimeo as `#t=`, and Rumble also as a
+  bare `#5m30s` fragment; `90`, `90s`, `1m30s` and `1:30` are all read. A value
+  that is not a time is ignored rather than used as a position — X and TikTok
+  reuse the same-looking parameter for a share token. It fires once, when the
+  page loads, and only while nothing is picked, so it never overrides a
+  selection you made yourself. The player's own late page updates (YouTube
+  reports the page it has just loaded after the script has run) do not clear
+  it; only a move to another video does.
+- **Follow the player on load** (Settings, Widget) does the same first click for
+  the speed: a page that starts at the site's own 1.0x is adopted and followed
+  instead of being sampled at the rate left in the widget from the tab you were
+  in before. It fires once, when the page loads, and a rate you set yourself in
+  that first moment wins; un-snapping still stops the following.
+- **A carried rate the page is not running** is replaced at load even with that
+  box off. The slider records how fast the range was heard, so a 1.55x left over
+  from another tab landing on a page that plays at 1.0x would cut a take heard
+  at 1.0x as if it were heard at 1.55x, and it would land short. The page wins,
+  the widget snaps to it, and the status says which rate came from where. A
+  carried rate the page is already running is left alone.
 - **Bump / Append** picks where on the tape chain the sample lands (see Slot
   order in [DEVELOPMENT.md](DEVELOPMENT.md)). The deck choice is gone: files
   live in the `B G P R T Y` directories, not on a deck. `--tape` picks the

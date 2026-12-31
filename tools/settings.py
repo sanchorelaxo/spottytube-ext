@@ -279,6 +279,34 @@ SCHEMA = [
                 "configured minimum and maximum. Snapping to the player "
                 "overrides it until snap is turned off.",
     },
+    {
+        "key": "url_autostart", "section": "widget", "scope": "widget",
+        "label": "Start from the link's time", "control": "checkbox",
+        "default": False,
+        "help": "When a page is opened from a link that names a second to start "
+                "at, seek there and place the in-point, exactly as if SET START "
+                "had been clicked. YouTube and Facebook write the time as t=, "
+                "Rumble and YouTube embeds as start=, Vimeo as #t= and Rumble as "
+                "a bare #5m30s fragment; 90, 90s, 1m30s and 1:30 are all read. "
+                "It runs once, when the page loads, and never touches a "
+                "selection you made yourself: a link with no time, an unknown "
+                "parameter such as the share token X and TikTok put in the same "
+                "place, and an ordinary tab, all behave exactly as before.",
+    },
+    {
+        "key": "snap_onload", "section": "widget", "scope": "widget",
+        "label": "Follow the player on load", "control": "checkbox",
+        "default": False,
+        "help": "On a fresh page, take the speed the player itself reports and "
+                "keep following it, exactly as if SNAP TO PLAYER had been "
+                "clicked. Off, the widget keeps the rate from whichever tab "
+                "you were sampling in, unless this page is running at a "
+                "different one: a carried rate the page is not playing is "
+                "replaced at load, because a range heard at one speed and "
+                "sampled at another comes out the wrong length. It runs once, "
+                "when the page loads; a speed you pick yourself first wins, "
+                "and turning snap off still stops the following.",
+    },
 
     # --- bridge: runtime paths, hot-applied on save ---
     {

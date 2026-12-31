@@ -153,11 +153,11 @@ Bound to 127.0.0.1 only. Cross-origin reads are allowed only from
 
 ## Tests
 
-    python3 -m unittest discover -s tests -t . -v       # 649 python tests
+    python3 -m unittest discover -s tests -t . -v       # 654 python tests
     node --test tests/test_selection.mjs \
                 tests/test_speed.mjs \
                 tests/test_e2e_cdp.mjs \
-                e2e/test_widget_wiring.mjs              # 154 node tests
+                e2e/test_widget_wiring.mjs              # 161 node tests
 
 `e2e/test_widget_wiring.mjs` sits with the rest of the node harness in `e2e/`,
 beside `cdp.mjs` and the drivers; it reads `extension/content.js` and
@@ -283,11 +283,13 @@ suites on Ubuntu and on Windows for every push and pull request.
   folder** (`tools/folder_dialog.py`) with fake programs: tkinter on Windows,
   zenity then kdialog then tkinter on Linux, a cancel printing nothing, and
   exit 2 with the reason when there is no dialog to show.
-- `tests/test_settings.py` — 59 tests: every schema field carries hover help
+- `tests/test_settings.py` — 61 tests: every schema field carries hover help
   and its constraints, a missing/corrupt/partial file degrades to defaults per
   key, validation enforces select choices, number ranges and cross-field rules
   (speed envelope, MIDI channels differ, `tool_path` ends in `.py`), saves are
-  atomic round-trips, and `SPOTTYTUBE_SETTINGS` overrides the path. Three of
+  atomic round-trips, and `SPOTTYTUBE_SETTINGS` overrides the path. The link
+  autostart box is pinned as a widget-scope checkbox that ships off and
+  round-trips through `validate`. Three of
   them read the README back: every schema key has exactly one bullet in
   `## Settings`, each key sits under its own schema section and default, so the
   prose and the panel cannot drift apart. The per-player Download format map is
@@ -416,7 +418,23 @@ suites on Ubuntu and on Windows for every push and pull request.
   the Download format list per player, the slider
   range, the snap control, `speed` in the sample payload, `playbackRate`
   polling, persistence, the countdown wiring (arm on in-point, auto
-  out-point on elapse, flash classes, teardown), the settings panel (row
+  out-point on elapse, flash classes, teardown), the link seed
+  (`linkStartSeconds` reads `t=` and `start=` from the query or the hash as
+  `90`, `90s`, `1m30s` or `1:30`, and a share token as no time at all;
+  `autostartFromLink` seeds an empty selection once, from a settings payload
+  that came from the bridge, and never over a picked in-point; the
+  navigation reset keys off `pageKey()`, so the player's own
+  `yt-navigate-finish` and `yt-page-data-updated` for the page it has just
+  loaded do not wipe the seeded in-point, while a real move to another video
+  still clears the pair), the onload snap (`autosnapFromPlayer` adopts the
+  page's own rate once, keeps a rate the user picked in that moment, and does
+  not spend the one shot while the player is still missing), the carried-rate
+  correction (`settleCarriedSpeed` runs once after the saved state is back,
+  compares the slider with the rate the player reports, and adopts the page's
+  rate when they disagree, whatever the box says, so a speed carried in from
+  another tab cannot retime a take at a speed this page never ran at; a rate
+  the page already runs at is left alone), the
+  settings panel (row
   labels bound to controls, a select with no stored value falling back to the
   schema's `default`, collapsible sections, an expanded group scrolling
   with the scrollbar hidden, pinned footer, viewport clamp, hidden fields
@@ -434,6 +452,11 @@ suites on Ubuntu and on Windows for every push and pull request.
   is missing, no bridge text through `innerHTML`, and the one-click site grant:
   the tab URL reduced to its origin pattern, granted only when the popup does
   not already hold it, then a reload of that tab).
+
+A one-shot decision (the link seed and the onload snap) only takes an answer
+that came from the bridge; the copy kept in `chrome.storage.local` is used when
+the bridge does not answer, because a remembered `off` may have been switched on
+since it was written, and a remembered `on` may have been switched off.
 
 Nothing touches the network. The ffmpeg conversion tests skip themselves only
 when ffmpeg is not on the machine; the rest always runs.

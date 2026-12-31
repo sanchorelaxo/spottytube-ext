@@ -48,7 +48,9 @@
 
   const ui = { collapsed: false, left: null, top: null,
              busy: false, timer: null, online: null, ready: false, transport: null,
-             notReadyText: null, shown: true, browsing: false, card: null };
+             notReadyText: null, shown: true, browsing: false, card: null,
+             urlStartDone: false, pairKey: null, snapDone: false, carriedDone: false, restored: false,
+             cfg: null, cfgLive: false };
 
   // --- page facts ---------------------------------------------------------
 
@@ -63,6 +65,55 @@
     if (fromQuery) return fromQuery;
     const shorts = location.pathname.match(/^\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{11})/);
     return shorts ? shorts[1] : null;
+  }
+
+  // A sharing link can name the second it starts at, and the shape differs by
+  // site: YouTube and Facebook write t=, Rumble and YouTube embeds start=,
+  // Vimeo puts it in the hash as #t=. Seconds ("90"), "90s", "1m30s" and
+  // "1:30" all appear. x.com reuses t= for an opaque share token and TikTok
+  // uses _t= for the same, so anything that is not a time has to read as no
+  // time at all: a token must never become a seek position.
+  function parseLinkTime(raw) {
+    const text = String(raw == null ? "" : raw).trim().toLowerCase();
+    if (!text || text.length > 16) return null;
+    let parts = text.match(/^(\d+):(\d{1,2}):(\d{1,2})$/);
+    if (parts) return Number(parts[1]) * 3600 + Number(parts[2]) * 60 + Number(parts[3]);
+    parts = text.match(/^(\d+):(\d{1,2})$/);
+    if (parts) return Number(parts[1]) * 60 + Number(parts[2]);
+    parts = text.match(/^(\d+(?:\.\d+)?)s?$/);
+    if (parts) return Number(parts[1]);
+    parts = text.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/);
+    if (parts && (parts[1] || parts[2] || parts[3])) {
+      return Number(parts[1] || 0) * 3600 + Number(parts[2] || 0) * 60 + Number(parts[3] || 0);
+    }
+    return null;
+  }
+
+  // The start second the page's own address names, or null. The hash is read
+  // too, because Vimeo and older YouTube links carry #t= there.
+  function linkStartSeconds(href) {
+    const text = String(href || "");
+    const cut = text.indexOf("#");
+    const hash = cut >= 0 ? text.slice(cut + 1) : "";
+    const asked = text.indexOf("?");
+    const query = asked >= 0 ? text.slice(asked + 1).split("#")[0] : "";
+    const pools = [new URLSearchParams(query), new URLSearchParams(hash)];
+    for (const pool of pools) {
+      for (const key of ["t", "start"]) {
+        let at = null;
+        try { at = parseLinkTime(pool.get(key)); } catch { at = null; }
+        if (at !== null && at > 0) return at;
+      }
+    }
+    // Rumble and Twitch also take a bare fragment (#5m30s, #01h00m). A bare
+    // fragment is read only when it is written as a time -- letters or a colon
+    // -- because a plain number after # is a section id on plenty of pages and
+    // must never become a seek position.
+    if (hash && hash.indexOf("=") < 0 && /[hms:]/.test(hash)) {
+      const bare = parseLinkTime(hash);
+      if (bare !== null && bare > 0) return bare;
+    }
+    return null;
   }
 
   // Shadow roots hide players from document.querySelector: nfb.ca keeps its
@@ -807,6 +858,43 @@
   let pressTimer = null;
   let longFired = false;
 
+  // The link's own start second becomes the in-point, once, when the page
+  // loads: the click SET START would have made, so the countdown arms and the
+  // take ends itself while the player moves. Two guards keep it honest. It
+  // decides on the bridge's answer for this page load, so an install cached
+  // before the box existed is still served, while a box the user turns on later
+  // in the session never fires behind their back on a page already loaded. And
+  // it refuses once anything is picked, so a selection the user made is never
+  // overridden -- this is a page-load seed, not a mode.
+  function autostartFromLink(cfg, fresh) {
+    if (!cfg || ui.urlStartDone) return false;
+    if (!Object.prototype.hasOwnProperty.call(cfg, "url_autostart")) return false;
+    // A remembered payload can be out of date. Only an answer that came from the
+    // bridge (or the cache standing in for a bridge that did not reply) decides
+    // this page load; anything else leaves the one shot for the live settings.
+    if (!fresh) return false;
+    ui.urlStartDone = true;
+    if (!cfg.url_autostart) return false;
+    const at = linkStartSeconds(location.href);
+    if (at === null || pair.state().start !== null) return false;
+    const video = findVideo();
+    if (video) {
+      const end = Number(video.duration);
+      if (isFinite(end) && end > 0 && at >= end) return false;
+      try { video.currentTime = at; } catch { /* metadata not loaded yet */ }
+    }
+    const result = pair.click(at, rate.state().speed);
+    syncCountdown(result.action);
+    render();
+    if (result.action === "rejected") {
+      setStatus(result.reason, "err");
+      return false;
+    }
+    ui.pairKey = pageKey();
+    setStatus(`in-point ${fmt(result.start)} from the link \u2014 play on, then click again`, "");
+    return true;
+  }
+
   function tap() {
     const at = position();
     if (at === null) {
@@ -889,8 +977,10 @@
     collapsed: new Map()          // section key -> bool, for this panel session
   };
 
-  function applySettings(cfg) {
+  function applySettings(cfg, fresh) {
     if (!cfg) return;
+    ui.cfg = cfg;
+    ui.cfgLive = Boolean(fresh);
     try {
       window.SpottySelection.setDangerSeconds(cfg.danger_seconds);
       window.SpottySelection.setFlashMs(cfg.flash_ms);
@@ -905,6 +995,7 @@
       rate.set(rate.state().speed);   // re-clamp into the new envelope
       render();
     } catch { /* setters refuse bad values; the widget runs on built-ins */ }
+    autosnapFromPlayer(cfg, fresh);
   }
 
   function cacheSettings(cfg) {
@@ -922,7 +1013,14 @@
       settingsState.sections = reply.sections || [];
       settingsState.values = reply.settings || null;
       cacheSettings(reply.settings);
-      applySettings(reply.settings);
+      applySettings(reply.settings, true);
+      autostartFromLink(reply.settings, true);
+    } else if (ui.cfg) {
+      // No bridge: the remembered settings are the best answer there is, so they
+      // may settle the one shots this page load gets instead of leaving them
+      // waiting for a reply that never comes.
+      applySettings(ui.cfg, true);
+      autostartFromLink(ui.cfg, true);
     }
     return reply;
   }
@@ -1193,7 +1291,7 @@
     }
     settingsState.values = reply.settings || settingsState.values;
     cacheSettings(settingsState.values);
-    applySettings(settingsState.values);
+    applySettings(settingsState.values, true);
     render();
     const card = reply.card_config || {};
     if (!ui.busy && (card.error || card.warning)) {
@@ -1339,7 +1437,7 @@
     el.ssave.disabled = false;
     settingsState.values = reply.settings || settingsState.values;
     cacheSettings(reply.settings);
-    applySettings(reply.settings);
+    applySettings(reply.settings, true);
     const card = reply.card_config || {};
     let message = "settings saved";
     let kind = "";
@@ -1428,8 +1526,58 @@
     return typeof value === "number" && isFinite(value) && value > 0 ? value : null;
   }
 
+  // A rate left over from the tab you were sampling in must not survive into a
+  // page that starts at the site's own default, so the first rate this page
+  // reports is adopted, once, as if SNAP TO PLAYER had been clicked. Off unless
+  // the box is ticked. A player that is not there yet does not spend the one
+  // shot: the rate poll tries again, and a snap click or a slider move in the
+  // meantime answers it first.
+  function autosnapFromPlayer(cfg, fresh) {
+    if (!cfg || ui.snapDone) return false;
+    if (!Object.prototype.hasOwnProperty.call(cfg, "snap_onload")) return false;
+    // Same rule as the seed: a remembered payload settles nothing.
+    if (!fresh) return false;
+    if (!cfg.snap_onload) { ui.snapDone = true; return false; }
+    const offered = playerRate();
+    if (offered === null) return false;
+    ui.snapDone = true;
+    if (rate.state().snap) rate.follow(offered);
+    else rate.toggleSnap(offered);
+    render();
+    persist();
+    setStatus(`speed follows the player at ${rate.state().label}`, "");
+    return true;
+  }
+
+  // A speed carried in from another tab is a claim about what was heard there,
+  // not about this page. Left in place it retimes the take at a rate this page
+  // never ran at, so a range heard at 1.00x is cut as if it were heard at 1.55x
+  // and lands shorter on the tape than it was long on screen. When the slider
+  // and the player disagree at load, the page wins, exactly as a SNAP TO PLAYER
+  // click would settle it. Box or no box: this is not a preference, it is the
+  // only reading of the page that can be right.
+  function settleCarriedSpeed(offered) {
+    if (!ui.restored) return false;    // the slider is still holding its default
+    if (ui.carriedDone) return false;
+    if (rate.state().snap) { ui.carriedDone = true; return false; }
+    const value = Number(offered);
+    if (!isFinite(value) || value <= 0) return false;   // the poll retries
+    const carried = rate.state().label;
+    ui.carriedDone = true;
+    if (Math.abs(rate.state().speed - value) < 0.005) return false;
+    rate.follow(value);
+    rate.toggleSnap(value);
+    render();
+    persist();
+    setStatus(`${carried} came from another tab; this page runs at ` +
+              `${rate.state().label}, so the speed follows it`, "");
+    return true;
+  }
+
   el.speed.addEventListener("input", (event) => {
     event.stopPropagation();
+    ui.snapDone = true;                      // a rate picked here answers the load
+    ui.carriedDone = true;
     if (!rate.set(el.speed.value)) return;   // snapped: the player is in charge
     render();
     persist();
@@ -1437,6 +1585,8 @@
 
   el.snap.addEventListener("click", (event) => {
     event.stopPropagation();
+    ui.snapDone = true;                      // and so does a snap click
+    ui.carriedDone = true;
     const on = rate.toggleSnap(playerRate());
     render();
     persist();
@@ -1460,7 +1610,10 @@
   let lastRate = null;
   function watchRate() {
     const now = playerRate();
-    if (now === null || now === lastRate) return;
+    if (now === null) return;
+    if (autosnapFromPlayer(ui.cfg, ui.cfgLive)) { lastRate = now; return; }
+    if (settleCarriedSpeed(now)) { lastRate = now; return; }
+    if (now === lastRate) return;
     lastRate = now;
     const followed = rate.follow(now);
     render();
@@ -1859,7 +2012,25 @@
 
   // --- lifecycle ----------------------------------------------------------
 
+  // Which page the selection belongs to: the video id where the site has one,
+  // the address without its fragment elsewhere. YouTube fires
+  // yt-navigate-finish and yt-page-data-updated for the page it has just
+  // finished loading, after this script has already placed the link's
+  // in-point, so the reset keys off this identity changing rather than off the
+  // event arriving.
+  function pageKey() {
+    return videoId() || location.href.split("#")[0];
+  }
+
   function onNavigate() {
+    const key = pageKey();
+    if (key === ui.pairKey) {
+      // Same page: the pair and the countdown belong to whatever the user, or
+      // the link's own time, started. Nothing to clear.
+      if (ui.shown) refreshStatus();
+      return;
+    }
+    ui.pairKey = key;
     pair.reset();
     countdown.disarm();
     render();
@@ -1869,6 +2040,11 @@
 
   document.addEventListener("yt-navigate-finish", onNavigate, true);
   document.addEventListener("yt-page-data-updated", onNavigate, true);
+
+  // The page the widget currently belongs to. Known from the start, so the
+  // player's own data updates for this page cannot wipe an in-point, whether
+  // the link's time or the user placed it.
+  ui.pairKey = pageKey();
 
   let lastHref = location.href;
   hrefTimer = setInterval(() => {
@@ -1945,6 +2121,7 @@
   // Restore saved UI state and cached settings, then check the bridge once.
   try {
     chrome.storage.local.get(["spottytube", "spottytubeSettings", "spottytubeShow"], (saved) => {
+      ui.restored = true;
       applyShown(saved && saved.spottytubeShow);
       const s = saved && saved.spottytube;
       if (s) {
@@ -1954,6 +2131,7 @@
       }
       const cached = saved && saved.spottytubeSettings;
       if (cached) applySettings(cached);
+      autostartFromLink(cached);
       if (!s || s.speed == null) {
         // No remembered speed: open on the configured slider default.
         rate.set(window.SpottySpeed.uiEnvelope().defaultSpeed);

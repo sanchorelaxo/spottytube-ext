@@ -244,6 +244,25 @@ means "use the built-in default".
 - `speed_default` (`1.0`) — the rate a fresh page settles on, inside the
   minimum and maximum above. Snapping to the player overrides it until snap is
   turned off. Suggested: 1.0 unless you almost always sample at one other rate.
+- `url_autostart` (`off`) — when a page opens from a link that names the second
+  it starts at, seek there and place the in-point, exactly as if SET START had
+  been clicked, so the countdown runs and the take ends itself. YouTube and
+  Facebook write that time as `t=`, Rumble and YouTube embeds as `start=`,
+  Vimeo as `#t=`, and Rumble also as a bare `#5m30s` fragment; `90`, `90s`,
+  `1m30s` and `1:30` are all read. It runs once, when the page loads, and never
+  touches a selection you made yourself: a link with no time, an unknown
+  parameter such as the share token X and TikTok put in the same place, and an
+  ordinary tab, all behave as before. Suggested: on when you spot the moment
+  while watching and want to sample it without hunting for the second again.
+- `snap_onload` (`off`) — on a fresh page, take the speed the player itself
+  reports and keep following it, exactly as if SNAP TO PLAYER had been clicked.
+  Off, the widget keeps the rate from whichever tab you were sampling in, unless
+  this page is running at a different one: a carried rate the page is not
+  playing is replaced at load, so 1.55x from a YouTube tab does not survive into
+  a page that starts at 1.0x and retime the take at a speed you never heard. It
+  runs once, when the page loads; a speed you pick yourself first wins, and
+  turning snap off still stops the following. Suggested: on, so a new tab is
+  always sampled at the speed that tab is actually playing.
 
 ### Device (config.txt)
 
